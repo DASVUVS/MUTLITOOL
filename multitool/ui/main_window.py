@@ -214,14 +214,17 @@ class UpdateDialog(QDialog):
         self.detail_lbl.setText(err)
 
 
-# Central menu definition: (icon_key, fallback_emoji, label, page_index)
-# Drop optional PNG files into assets/icons/<icon_key>.png to replace emojis automatically.
-MENU_ITEMS: list[tuple[str, str, str, int]] = [
+# Top section: tools & apps (new tools are always added here)
+TOOL_MENU_ITEMS: list[tuple[str, str, str, int]] = [
     ("converter", "🔄", "Multikonvertor", 0),
     ("downloader", "⬇️", "Stahování videí", 1),
     ("gif", "🎞️", "GIF Studio", 2),
-    ("library", "🗂️", "Knihovna", 3),
-    ("songbook", "🎸", "Zpěvník", 4),
+    ("songbook", "🎸", "Zpěvník", 3),
+]
+
+# Bottom section: always pinned at the bottom above Output & Updates
+BOTTOM_MENU_ITEMS: list[tuple[str, str, str, int]] = [
+    ("library", "🗂️", "Knihovna", 4),
     ("settings", "⚙️", "Nastavení", 5),
 ]
 
@@ -411,8 +414,8 @@ class MainWindow(QMainWindow):
         self.sb_layout.addWidget(self.header_expanded)
         self.sb_layout.addWidget(self.header_collapsed)
 
-        # Navigation buttons (auto-support custom PNG icons in assets/icons/<key>.png)
-        for icon_key, emoji, label, idx in MENU_ITEMS:
+        # Top tool navigation buttons
+        for icon_key, emoji, label, idx in TOOL_MENU_ITEMS:
             btn = QPushButton()
             btn.setObjectName("NavButton")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -420,11 +423,33 @@ class MainWindow(QMainWindow):
             btn.setProperty("icon_key", icon_key)
             btn.setProperty("emoji", emoji)
             btn.setProperty("label_text", label)
+            btn.setProperty("page_index", idx)
             btn.clicked.connect(lambda _checked=False, i=idx: self.switch_page(i))
             self._nav_buttons.append(btn)
             self.sb_layout.addWidget(btn)
 
         self.sb_layout.addStretch()
+
+        # Subtle divider separating tools from bottom-pinned Knihovna & Nastavení
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        divider.setFixedHeight(1)
+        divider.setStyleSheet("background-color: #242B3D; border: none; margin: 4px 2px;")
+        self.sb_layout.addWidget(divider)
+
+        # Bottom-pinned navigation buttons (Knihovna & Nastavení always stay at the bottom)
+        for icon_key, emoji, label, idx in BOTTOM_MENU_ITEMS:
+            btn = QPushButton()
+            btn.setObjectName("NavButton")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(label)
+            btn.setProperty("icon_key", icon_key)
+            btn.setProperty("emoji", emoji)
+            btn.setProperty("label_text", label)
+            btn.setProperty("page_index", idx)
+            btn.clicked.connect(lambda _checked=False, i=idx: self.switch_page(i))
+            self._nav_buttons.append(btn)
+            self.sb_layout.addWidget(btn)
 
         # Quick open output folder button (strictly opens folder in Explorer, never relaunches .exe)
         self.btn_output = QPushButton()
@@ -441,22 +466,22 @@ class MainWindow(QMainWindow):
         self.btn_update.clicked.connect(self.open_update_dialog)
         self.sb_layout.addWidget(self.btn_update)
 
-        # --- Pages stack ---
+        # --- Pages stack (indices match TOOL_MENU_ITEMS + BOTTOM_MENU_ITEMS) ---
         self.stack = QStackedWidget()
         self.converter_page = ConverterPage(self.config)
         self.downloader_page = DownloaderPage(self.config)
         self.gif_page = GifPage(self.config)
-        self.library_page = LibraryPage(self.config)
         self.songbook_page = SongBookPage(self.config)
+        self.library_page = LibraryPage(self.config)
         self.settings_page = SettingsPage(self.config)
         self.settings_page.request_update_check.connect(self.open_update_dialog)
 
-        self.stack.addWidget(self.converter_page)
-        self.stack.addWidget(self.downloader_page)
-        self.stack.addWidget(self.gif_page)
-        self.stack.addWidget(self.library_page)
-        self.stack.addWidget(self.songbook_page)
-        self.stack.addWidget(self.settings_page)
+        self.stack.addWidget(self.converter_page)   # 0
+        self.stack.addWidget(self.downloader_page)  # 1
+        self.stack.addWidget(self.gif_page)         # 2
+        self.stack.addWidget(self.songbook_page)    # 3
+        self.stack.addWidget(self.library_page)     # 4
+        self.stack.addWidget(self.settings_page)    # 5
 
         root.addWidget(self.sidebar)
         root.addWidget(self.stack, 1)
@@ -512,14 +537,15 @@ class MainWindow(QMainWindow):
 
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        for i, btn in enumerate(self._nav_buttons):
-            btn.setProperty("active", "true" if i == index else "false")
+        for btn in self._nav_buttons:
+            is_active = btn.property("page_index") == index
+            btn.setProperty("active", "true" if is_active else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
         if index == 3:
-            self.library_page.refresh()
-        elif index == 4:
             self.songbook_page.refresh_library()
+        elif index == 4:
+            self.library_page.refresh()
 
     def _background_update_check(self) -> None:
         self._bg_update_worker = SimpleWorkerThread(check_for_updates, self.config.github_token, parent=self)

@@ -85,3 +85,33 @@ def test_songbook_sqlite_db_crud_and_import(tmp_path: Path) -> None:
 
     db.delete_song(song.id)
     assert len(db.list_songs()) == 1
+
+
+def test_guitar_chord_diagrams_and_hover_links() -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from multitool.core.chord_diagrams import (
+        extract_unique_chords,
+        get_guitar_voicing,
+        render_chord_diagram_pixmap,
+    )
+
+    _app = QApplication.instance() or QApplication([])
+
+    # Open & barre chords resolve to 6-string voicings
+    for ch in ("C", "Ami", "G", "D", "F#m7", "C#m", "Bb", "G/H", "Esus4"):
+        v = get_guitar_voicing(ch, notation="cz")
+        assert v is not None and len(v) == 6
+        pix = render_chord_diagram_pixmap(ch, notation="cz")
+        assert not pix.isNull() and pix.width() == 112 and pix.height() == 132
+
+    cp = "[C]První [Ami]sloka [F]a [G]zase [C]konec"
+    assert extract_unique_chords(cp, transpose_offset=0, notation="cz") == ["C", "Ami", "F", "G"]
+    assert extract_unique_chords(cp, transpose_offset=2, notation="cz") == ["D", "Hmi", "G", "A"]
+
+    html_doc = render_chordpro_to_html(cp, transpose_offset=0, notation="cz")
+    assert "href='chord:C'" in html_doc
+    assert "href='chord:Ami'" in html_doc

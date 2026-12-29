@@ -397,10 +397,24 @@ def render_chordpro_to_html(
         if CHORDPRO_BRACKET_RE.search(line):
             c_line, l_line = _split_chordpro_line(line)
             if c_line:
-                esc_c = html_lib.escape(c_line).replace(" ", "&nbsp;")
+                # Wrap each chord token in a hoverable chord: link while preserving exact monospace spacing
+                parts: list[str] = []
+                last = 0
+                for m in re.finditer(r"\S+", c_line):
+                    if m.start() > last:
+                        parts.append("&nbsp;" * (m.start() - last))
+                    tok = m.group(0)
+                    esc_tok = html_lib.escape(tok)
+                    parts.append(
+                        f"<a href='chord:{esc_tok}' "
+                        f"style='color: #38BDF8; text-decoration: none; font-weight: 700;'>{esc_tok}</a>"
+                    )
+                    last = m.end()
+                if last < len(c_line):
+                    parts.append("&nbsp;" * (len(c_line) - last))
                 blocks.append(
                     f"<div style='color: #38BDF8; font-weight: 700; line-height: 1.25; "
-                    f"margin-top: 4px;'>{esc_c}</div>"
+                    f"margin-top: 4px;'>{''.join(parts)}</div>"
                 )
             if l_line:
                 esc_l = html_lib.escape(l_line).replace(" ", "&nbsp;")

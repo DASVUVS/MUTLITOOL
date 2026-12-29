@@ -6,10 +6,11 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import quote_plus
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QCursor, QGuiApplication, QWheelEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSlider,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -31,6 +33,10 @@ from PySide6.QtWidgets import (
 )
 
 from multitool.config import AppConfig
+from multitool.core.chord_diagrams import (
+    extract_unique_chords,
+    render_chord_diagram_pixmap,
+)
 from multitool.core.songbook_chords import (
     auto_convert_to_chordpro,
     estimate_key,
@@ -46,6 +52,62 @@ from multitool.core.songbook_scraper import (
 )
 from multitool.ui.widgets import Card, SimpleWorkerThread
 from multitool.utils.file_utils import sanitize_filename
+
+
+class ChordHoverPopup(QFrame):
+    """Floating guitar chord diagram popup shown when hovering a chord in the lyrics."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.img_lbl = QLabel()
+        self.img_lbl.setStyleSheet("background: transparent;")
+        layout.addWidget(self.img_lbl)
+
+    def show_chord(self, chord_name: str, notation: str, global_pos: QPoint) -> None:
+        pix = render_chord_diagram_pixmap(chord_name, notation=notation, width=140, height=164)
+        self.img_lbl.setPixmap(pix)
+        self.adjustSize()
+        # Position cleanly above-right of cursor so it never blocks the lyric line
+        x = global_pos.x() - self.width() // 2
+        y = global_pos.y() - self.height() - 16
+        screen = self.screen()
+        if screen:
+            geo = screen.availableGeometry()
+            x = max(geo.left() + 8, min(x, geo.right() - self.width() - 8))
+            if y < geo.top() + 8:
+                y = global_pos.y() + 20
+        self.move(x, y)
+        self.show()
+
+
+class SongTextBrowser(QTextBrowser):
+    """QTextBrowser with guaranteed smooth wheel scrolling and manual-scroll notification."""
+
+    manual_scrolled = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setOpenExternalLinks(False)
+        self.setOpenLinks(False)
+        self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.verticalScrollBar().setSingleStep(28)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+        delta = event.angleDelta().y()
+        if delta != 0:
+            bar = self.verticalScrollBar()
+            step = int(-delta / 120 * 54)
+            bar.setValue(bar.value() + step)
+            self.manual_scrolled.emit()
+            event.accept()
+            return
+        super().wheelEvent(event)
 
 
 class SongEditorDialog(QDialog):
@@ -173,8 +235,23 @@ class SongBookPage(QWidget):
         self._current_song: SongRecord | None = None
         self._font_size: int = 15
         self._notation: str = "cz"  # "cz" (H / Ami) or "intl" (B / Am)
+        self._show_chord_strip: bool = True
         self._search_worker: SimpleWorkerThread | None = None
         self._download_worker: SimpleWorkerThread | None = None
+
+        # Autoscroller state
+        self._autoscroll_active: bool = False
+        self._autoscroll_accum: float = 0.0
+        self._countdown_remaining: int = 0
+        self._autoscroll_timer = QTimer(self)
+        self._autoscroll_timer.setInterval(40)  # 25 FPS silky-smooth scroll
+        self._autoscroll_timer.timeout.connect(self._on_autoscroll_tick)
+        self._countdown_timer = QTimer(self)
+        self._countdown_timer.setInterval(1000)
+        self._countdown_timer.timeout.connect(self._on_countdown_tick)
+
+        self._chord_popup = ChordHoverPopup(self)
+
         self._setup_ui()
         self.refresh_library()
 
@@ -349,8 +426,8 @@ class SongBookPage(QWidget):
         # =====================================================================
         detail_page = QWidget()
         det_layout = QVBoxLayout(detail_page)
-        det_layout.setContentsMargins(24, 18, 24, 18)
-        det_layout.setSpacing(12)
+        det_layout.setContentsMargins(24, 16, 24, 16)
+        det_layout.setSpacing(10)
 
         # Top control bar
         ctrl_card = Card()
@@ -360,23 +437,35 @@ class SongBookPage(QWidget):
 
         row_top = QHBoxLayout()
         row_top.setSpacing(8)
-        self.btn_back = QPushButton("← Zpět do knihovny")
+        self.btn_back = QPushButton("← Zpět")
         self.btn_back.clicked.connect(self._back_to_library)
+
+        self.btn_youtube = QPushButton("▶️ YouTube")
+        self.btn_youtube.setToolTip("Otevřít odpovídající video písničky na YouTube")
+        self.btn_youtube.clicked.connect(self._open_song_youtube)
+
+        self.btn_toggle_chords = QPushButton("🎸 Akordy")
+        self.btn_toggle_chords.setToolTip("Zobrazit / skrýt horní pruh s diagramy akordů")
+        self.btn_toggle_chords.clicked.connect(self._toggle_chord_strip)
 
         self.btn_edit = QPushButton("✏️ Upravit")
         self.btn_edit.clicked.connect(self._edit_current_song)
 
-        self.btn_copy_song = QPushButton("📋 Kopírovat text")
+        self.btn_copy_song = QPushButton("📋 Kopírovat")
         self.btn_copy_song.clicked.connect(self._copy_current_song)
 
-        self.btn_export_txt = QPushButton("💾 Export (.txt)")
+        self.btn_export_txt = QPushButton("💾 Export")
         self.btn_export_txt.clicked.connect(self._export_current_song)
 
-        self.btn_delete_song = QPushButton("🗑️ Smazat")
+        self.btn_delete_song = QPushButton("🗑️")
+        self.btn_delete_song.setToolTip("Smazat písničku")
         self.btn_delete_song.setObjectName("DangerButton")
+        self.btn_delete_song.setFixedWidth(40)
         self.btn_delete_song.clicked.connect(self._delete_current_song)
 
         row_top.addWidget(self.btn_back)
+        row_top.addWidget(self.btn_youtube)
+        row_top.addWidget(self.btn_toggle_chords)
         row_top.addStretch()
         row_top.addWidget(self.btn_edit)
         row_top.addWidget(self.btn_copy_song)
@@ -384,22 +473,23 @@ class SongBookPage(QWidget):
         row_top.addWidget(self.btn_delete_song)
         ctrl_vbox.addLayout(row_top)
 
+        # Transposition + Notation + Font + Autoscroll row
         row_play = QHBoxLayout()
-        row_play.setSpacing(8)
+        row_play.setSpacing(6)
 
         lbl_tr = QLabel("Transpozice:")
         lbl_tr.setObjectName("SectionLabel")
         self.btn_tr_down = QPushButton("−1")
-        self.btn_tr_down.setFixedWidth(44)
+        self.btn_tr_down.setFixedWidth(40)
         self.btn_tr_down.clicked.connect(lambda: self._change_transpose(-1))
 
         self.lbl_tr_val = QLabel("0")
         self.lbl_tr_val.setObjectName("PlatformBadge")
         self.lbl_tr_val.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_tr_val.setFixedWidth(46)
+        self.lbl_tr_val.setFixedWidth(42)
 
         self.btn_tr_up = QPushButton("+1")
-        self.btn_tr_up.setFixedWidth(44)
+        self.btn_tr_up.setFixedWidth(40)
         self.btn_tr_up.clicked.connect(lambda: self._change_transpose(1))
 
         self.btn_tr_reset = QPushButton("Reset")
@@ -411,11 +501,11 @@ class SongBookPage(QWidget):
         self.notation_combo.currentIndexChanged.connect(self._on_notation_changed)
 
         self.btn_font_minus = QPushButton("A−")
-        self.btn_font_minus.setFixedWidth(44)
+        self.btn_font_minus.setFixedWidth(40)
         self.btn_font_minus.clicked.connect(lambda: self._change_font(-2))
 
         self.btn_font_plus = QPushButton("A+")
-        self.btn_font_plus.setFixedWidth(44)
+        self.btn_font_plus.setFixedWidth(40)
         self.btn_font_plus.clicked.connect(lambda: self._change_font(2))
 
         row_play.addWidget(lbl_tr)
@@ -423,12 +513,94 @@ class SongBookPage(QWidget):
         row_play.addWidget(self.lbl_tr_val)
         row_play.addWidget(self.btn_tr_up)
         row_play.addWidget(self.btn_tr_reset)
-        row_play.addSpacing(12)
+        row_play.addSpacing(8)
         row_play.addWidget(self.notation_combo)
         row_play.addStretch()
         row_play.addWidget(self.btn_font_minus)
         row_play.addWidget(self.btn_font_plus)
         ctrl_vbox.addLayout(row_play)
+
+        # Autoscroller bar
+        row_auto = QHBoxLayout()
+        row_auto.setSpacing(8)
+
+        self.btn_autoscroll = QPushButton("▶ Auto-scroll")
+        self.btn_autoscroll.setObjectName("PrimaryButton")
+        self.btn_autoscroll.clicked.connect(self._toggle_autoscroll)
+
+        self.btn_scroll_top = QPushButton("⏮")
+        self.btn_scroll_top.setFixedWidth(36)
+        self.btn_scroll_top.setToolTip("Skočit na začátek písničky")
+        self.btn_scroll_top.clicked.connect(self._scroll_to_top)
+
+        lbl_spd = QLabel("Rychlost:")
+        lbl_spd.setObjectName("MutedLabel")
+
+        self.btn_spd_down = QPushButton("−")
+        self.btn_spd_down.setFixedWidth(30)
+        self.btn_spd_down.clicked.connect(lambda: self.speed_slider.setValue(max(1, self.speed_slider.value() - 1)))
+
+        self.speed_slider = QSlider(Qt.Orientation.Horizontal)
+        self.speed_slider.setRange(1, 20)
+        self.speed_slider.setValue(5)
+        self.speed_slider.setFixedWidth(130)
+        self.speed_slider.valueChanged.connect(self._on_speed_changed)
+
+        self.btn_spd_up = QPushButton("+")
+        self.btn_spd_up.setFixedWidth(30)
+        self.btn_spd_up.clicked.connect(lambda: self.speed_slider.setValue(min(20, self.speed_slider.value() + 1)))
+
+        self.lbl_speed_val = QLabel("5 / 20")
+        self.lbl_speed_val.setObjectName("MutedLabel")
+        self.lbl_speed_val.setFixedWidth(48)
+
+        self.btn_auto_settings = QPushButton("⚙️ Nastavení scrollu")
+        self.btn_auto_settings.clicked.connect(self._toggle_autoscroll_settings)
+
+        row_auto.addWidget(self.btn_autoscroll)
+        row_auto.addWidget(self.btn_scroll_top)
+        row_auto.addSpacing(6)
+        row_auto.addWidget(lbl_spd)
+        row_auto.addWidget(self.btn_spd_down)
+        row_auto.addWidget(self.speed_slider)
+        row_auto.addWidget(self.btn_spd_up)
+        row_auto.addWidget(self.lbl_speed_val)
+        row_auto.addStretch()
+        row_auto.addWidget(self.btn_auto_settings)
+        ctrl_vbox.addLayout(row_auto)
+
+        # Collapsible Autoscroll Settings panel
+        self.autoscroll_settings_box = QFrame()
+        self.autoscroll_settings_box.setStyleSheet(
+            "QFrame { background-color: #11151E; border: 1px solid #262E42; border-radius: 8px; }"
+        )
+        self.autoscroll_settings_box.setVisible(False)
+        as_row = QHBoxLayout(self.autoscroll_settings_box)
+        as_row.setContentsMargins(12, 8, 12, 8)
+        as_row.setSpacing(14)
+
+        lbl_delay = QLabel("Zpoždění startu:")
+        lbl_delay.setObjectName("MutedLabel")
+        self.delay_combo = QComboBox()
+        self.delay_combo.addItem("Okamžitě (0 s)", 0)
+        self.delay_combo.addItem("3 sekundy", 3)
+        self.delay_combo.addItem("5 sekund", 5)
+        self.delay_combo.addItem("10 sekund", 10)
+        self.delay_combo.setCurrentIndex(1)  # 3s default
+
+        self.chk_pause_on_wheel = QCheckBox("Pauza při ručním scrollu")
+        self.chk_pause_on_wheel.setChecked(True)
+
+        self.chk_stop_at_end = QCheckBox("Zastavit na konci")
+        self.chk_stop_at_end.setChecked(True)
+
+        as_row.addWidget(lbl_delay)
+        as_row.addWidget(self.delay_combo)
+        as_row.addWidget(self.chk_pause_on_wheel)
+        as_row.addWidget(self.chk_stop_at_end)
+        as_row.addStretch()
+        ctrl_vbox.addWidget(self.autoscroll_settings_box)
+
         det_layout.addWidget(ctrl_card)
 
         # Song title + key strip
@@ -441,11 +613,29 @@ class SongBookPage(QWidget):
         info_strip.addWidget(self.detail_key_badge)
         det_layout.addLayout(info_strip)
 
-        self.song_viewer = QTextBrowser()
-        self.song_viewer.setOpenExternalLinks(False)
+        # Top horizontal Guitar Chord Diagrams strip
+        self.chord_strip_scroll = QScrollArea()
+        self.chord_strip_scroll.setWidgetResizable(True)
+        self.chord_strip_scroll.setFixedHeight(148)
+        self.chord_strip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.chord_strip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.chord_strip_container = QWidget()
+        self.chord_strip_container.setStyleSheet("background: transparent;")
+        self.chord_strip_layout = QHBoxLayout(self.chord_strip_container)
+        self.chord_strip_layout.setContentsMargins(0, 2, 0, 4)
+        self.chord_strip_layout.setSpacing(10)
+        self.chord_strip_layout.addStretch()
+        self.chord_strip_scroll.setWidget(self.chord_strip_container)
+        det_layout.addWidget(self.chord_strip_scroll)
+
+        # Main scrollable song lyrics viewer with chord hover popups
+        self.song_viewer = SongTextBrowser()
+        self.song_viewer.setMinimumHeight(200)
         self.song_viewer.setStyleSheet(
             "QTextBrowser { background-color: #131722; border: 1px solid #242B3D; border-radius: 12px; padding: 16px; }"
         )
+        self.song_viewer.highlighted.connect(self._on_chord_hovered)
+        self.song_viewer.manual_scrolled.connect(self._on_manual_scroll)
         det_layout.addWidget(self.song_viewer, 1)
 
         self.main_stack.addWidget(detail_page)
@@ -704,22 +894,139 @@ class SongBookPage(QWidget):
         worker.start()
 
     # ------------------------------------------------------------------
-    # Song Viewer & Transposition
+    # Song Viewer, Chord Diagrams, Autoscroller & Transposition
     # ------------------------------------------------------------------
     def open_song(self, song: SongRecord) -> None:
+        self._stop_autoscroll()
+        self._chord_popup.hide()
         self._current_song = song
         self.main_stack.setCurrentIndex(1)
         self._render_current_song()
+        self._scroll_to_top()
 
     def _back_to_library(self) -> None:
+        self._stop_autoscroll()
+        self._chord_popup.hide()
         self.main_stack.setCurrentIndex(0)
         self._switch_subtab(0)
         self.refresh_library()
+
+    def _render_chord_strip(self, song: SongRecord) -> None:
+        while self.chord_strip_layout.count() > 1:
+            item = self.chord_strip_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        unique_chords = extract_unique_chords(song.content, song.transpose_offset, self._notation)
+        if not unique_chords:
+            self.chord_strip_scroll.setVisible(False)
+            return
+
+        for chord in unique_chords:
+            lbl = QLabel()
+            lbl.setPixmap(render_chord_diagram_pixmap(chord, notation=self._notation, width=106, height=126))
+            lbl.setToolTip(f"Akord {chord}")
+            lbl.setStyleSheet("background: transparent;")
+            self.chord_strip_layout.insertWidget(self.chord_strip_layout.count() - 1, lbl)
+
+        self.chord_strip_scroll.setVisible(self._show_chord_strip)
+
+    def _toggle_chord_strip(self) -> None:
+        self._show_chord_strip = not self._show_chord_strip
+        if self._current_song:
+            has_chords = self.chord_strip_layout.count() > 1
+            self.chord_strip_scroll.setVisible(self._show_chord_strip and has_chords)
+
+    def _on_chord_hovered(self, url: QUrl) -> None:
+        if url.isEmpty() or url.scheme() != "chord":
+            self._chord_popup.hide()
+            return
+        chord_name = url.path().strip()
+        if chord_name:
+            self._chord_popup.show_chord(chord_name, self._notation, QCursor.pos())
+
+    def _open_song_youtube(self) -> None:
+        if not self._current_song:
+            return
+        q = f"{self._current_song.artist} {self._current_song.title}".strip()
+        webbrowser.open(f"https://www.youtube.com/results?search_query={quote_plus(q)}")
+
+    def _toggle_autoscroll_settings(self) -> None:
+        self.autoscroll_settings_box.setVisible(not self.autoscroll_settings_box.isVisible())
+
+    def _on_speed_changed(self, value: int) -> None:
+        self.lbl_speed_val.setText(f"{value} / 20")
+
+    def _scroll_to_top(self) -> None:
+        self.song_viewer.verticalScrollBar().setValue(0)
+        self._autoscroll_accum = 0.0
+
+    def _toggle_autoscroll(self) -> None:
+        if self._autoscroll_active or self._countdown_timer.isActive():
+            self._stop_autoscroll()
+            return
+
+        delay = int(self.delay_combo.currentData() or 0)
+        if delay > 0:
+            self._countdown_remaining = delay
+            self.btn_autoscroll.setText(f"⏳ Start za {delay} s…")
+            self._countdown_timer.start()
+        else:
+            self._start_autoscroll_now()
+
+    def _on_countdown_tick(self) -> None:
+        self._countdown_remaining -= 1
+        if self._countdown_remaining <= 0:
+            self._countdown_timer.stop()
+            self._start_autoscroll_now()
+        else:
+            self.btn_autoscroll.setText(f"⏳ Start za {self._countdown_remaining} s…")
+
+    def _start_autoscroll_now(self) -> None:
+        self._autoscroll_active = True
+        self._autoscroll_accum = 0.0
+        self.btn_autoscroll.setText("⏸ Pauza")
+        self._autoscroll_timer.start()
+
+    def _stop_autoscroll(self) -> None:
+        self._countdown_timer.stop()
+        self._autoscroll_timer.stop()
+        self._autoscroll_active = False
+        self._countdown_remaining = 0
+        self.btn_autoscroll.setText("▶ Auto-scroll")
+
+    def _on_manual_scroll(self) -> None:
+        self._chord_popup.hide()
+        if self._autoscroll_active and self.chk_pause_on_wheel.isChecked():
+            self._stop_autoscroll()
+
+    def _on_autoscroll_tick(self) -> None:
+        bar = self.song_viewer.verticalScrollBar()
+        if bar.value() >= bar.maximum():
+            if self.chk_stop_at_end.isChecked():
+                self._stop_autoscroll()
+            return
+        # Speed 1..20 -> ~8 px/s (very slow ballad) up to ~115 px/s (fast rock)
+        px_per_tick = 0.32 + (self.speed_slider.value() - 1) * 0.23
+        self._autoscroll_accum += px_per_tick
+        if self._autoscroll_accum >= 1.0:
+            step = int(self._autoscroll_accum)
+            self._autoscroll_accum -= step
+            bar.setValue(min(bar.maximum(), bar.value() + step))
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._stop_autoscroll()
+        self._chord_popup.hide()
+        super().hideEvent(event)
 
     def _render_current_song(self) -> None:
         song = self._current_song
         if not song:
             return
+        # Preserve vertical scroll position when transposing or resizing font
+        saved_scroll = self.song_viewer.verticalScrollBar().value()
+
         offset = song.transpose_offset
         sign = f"+{offset}" if offset > 0 else str(offset)
         self.lbl_tr_val.setText(sign)
@@ -737,6 +1044,8 @@ class SongBookPage(QWidget):
         else:
             self.detail_key_badge.setVisible(False)
 
+        self._render_chord_strip(song)
+
         html_doc = render_chordpro_to_html(
             song.content,
             transpose_offset=offset,
@@ -744,6 +1053,7 @@ class SongBookPage(QWidget):
             font_size=self._font_size,
         )
         self.song_viewer.setHtml(html_doc)
+        self.song_viewer.verticalScrollBar().setValue(saved_scroll)
 
     def _change_transpose(self, delta: int) -> None:
         if not self._current_song:
