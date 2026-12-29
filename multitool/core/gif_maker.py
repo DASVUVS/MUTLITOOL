@@ -24,13 +24,13 @@ from multitool.utils.file_utils import sanitize_filename, unique_output_path
 
 GIF_QUALITY_PRESETS: dict[str, tuple[str, int, str]] = {
     # key: (label, max_colors, dither)
-    "high": ("Vysoká kvalita (256 barev, ostrý)", 256, "sierra2_4a"),
+    "high": ("★ Vysoká kvalita — 256 barev (doporučeno)", 256, "sierra2_4a"),
     "medium": ("Vyvážená (128 barev)", 128, "bayer:bayer_scale=3"),
     "compact": ("Kompaktní / Discord (64 barev, malá velikost)", 64, "bayer:bayer_scale=2"),
 }
 
 URL_GIF_OUTPUT_FORMATS: list[tuple[str, str]] = [
-    ("gif", "GIF (animovaný obrázek)"),
+    ("gif", "★ GIF — animovaný obrázek (doporučeno)"),
     ("mp4", "MP4 (video)"),
     ("webm", "WEBM (webové video)"),
     ("mov", "MOV (QuickTime video)"),

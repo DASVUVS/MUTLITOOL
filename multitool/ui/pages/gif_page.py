@@ -209,10 +209,18 @@ class GifPage(QWidget):
         # FPS
         self.lbl_fps = QLabel("Snímková frekvence (FPS):")
         self.lbl_fps.setObjectName("MutedLabel")
-        self.fps_spin = QSpinBox()
-        self.fps_spin.setRange(5, 30)
-        self.fps_spin.setValue(15)
-        self.fps_spin.setSuffix(" fps")
+        self.fps_combo = QComboBox()
+        for fps_val, fps_label in [
+            (5, "5 fps (velmi malý)"),
+            (10, "10 fps (úsporný)"),
+            (12, "12 fps"),
+            (15, "★ 15 fps (doporučeno)"),
+            (20, "20 fps (plynulý)"),
+            (24, "24 fps (filmový)"),
+            (30, "30 fps (velmi plynulý)"),
+        ]:
+            self.fps_combo.addItem(fps_label, fps_val)
+        self.fps_combo.setCurrentIndex(3)  # ★ 15 fps (doporučeno)
 
         # Width
         self.lbl_width = QLabel("Šířka (rozlišení):")
@@ -220,11 +228,11 @@ class GifPage(QWidget):
         self.width_combo = QComboBox()
         self.width_combo.addItem("Původní velikost", 0)
         self.width_combo.addItem("320 px (velmi malý)", 320)
-        self.width_combo.addItem("480 px (doporučeno)", 480)
+        self.width_combo.addItem("★ 480 px (doporučeno)", 480)
         self.width_combo.addItem("640 px (střední)", 640)
         self.width_combo.addItem("720 px (HD)", 720)
         self.width_combo.addItem("1080 px (Full HD)", 1080)
-        self.width_combo.setCurrentIndex(2)  # 480 px
+        self.width_combo.setCurrentIndex(2)  # ★ 480 px (doporučeno)
 
         # Quality preset
         self.lbl_qual = QLabel("Kvalita barev / komprese:")
@@ -240,7 +248,7 @@ class GifPage(QWidget):
         for sp, label in [
             (0.5, "0.5× (zpomalené)"),
             (0.75, "0.75×"),
-            (1.0, "1.0× (normální)"),
+            (1.0, "★ 1.0× normální (doporučeno)"),
             (1.25, "1.25×"),
             (1.5, "1.5× (rychlejší)"),
             (2.0, "2.0× (2× rychlejší)"),
@@ -252,7 +260,7 @@ class GifPage(QWidget):
         self.lbl_loop = QLabel("Opakování smyčky:")
         self.lbl_loop.setObjectName("MutedLabel")
         self.loop_combo = QComboBox()
-        self.loop_combo.addItem("Nekonečná smyčka", 0)
+        self.loop_combo.addItem("★ Nekonečná smyčka (doporučeno)", 0)
         self.loop_combo.addItem("Přehrát pouze 1×", -1)
         self.loop_combo.addItem("Opakovat 3×", 3)
 
@@ -352,7 +360,7 @@ class GifPage(QWidget):
         pairs = [
             (self.lbl_start, self.start_input),
             (self.lbl_end, self.end_input),
-            (self.lbl_fps, self.fps_spin),
+            (self.lbl_fps, self.fps_combo),
             (self.lbl_width, self.width_combo),
             (self.lbl_qual, self.quality_combo),
             (self.lbl_speed, self.speed_combo),
@@ -382,7 +390,7 @@ class GifPage(QWidget):
             self.settings_grid.addWidget(self.end_input, 0, 3)
 
             self.settings_grid.addWidget(self.lbl_fps, 1, 0)
-            self.settings_grid.addWidget(self.fps_spin, 1, 1)
+            self.settings_grid.addWidget(self.fps_combo, 1, 1)
             self.settings_grid.addWidget(self.lbl_width, 1, 2)
             self.settings_grid.addWidget(self.width_combo, 1, 3)
 
@@ -502,7 +510,7 @@ class GifPage(QWidget):
         return GifSettings(
             start_time=start_sec,
             end_time=end_sec,
-            fps=self.fps_spin.value(),
+            fps=int(self.fps_combo.currentData() or 15),
             width=width_val if width_val > 0 else None,
             speed=float(self.speed_combo.currentData() or 1.0),
             quality=str(self.quality_combo.currentData() or "high"),

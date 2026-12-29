@@ -140,8 +140,16 @@ QPushButton#NavButton[active="true"] {
 
 QPushButton#NavButton[collapsed="true"] {
     text-align: center;
-    padding: 11px 0px;
+    padding: 10px 0px;
     font-size: 17px;
+    border-left: none;
+    border: 1px solid transparent;
+}
+
+QPushButton#NavButton[collapsed="true"][active="true"] {
+    background-color: #232C44;
+    border: 1px solid #6366F1;
+    border-left: 1px solid #6366F1;
 }
 
 QPushButton#SidebarToggle {

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
+import sys
+
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
@@ -220,7 +223,7 @@ MENU_ITEMS: list[tuple[str, str, str, int]] = [
     ("settings", "⚙️", "Nastavení", 4),
 ]
 
-SIDEBAR_EXPANDED_WIDTH = 236
+SIDEBAR_EXPANDED_WIDTH = 248
 SIDEBAR_COLLAPSED_WIDTH = 68
 
 
@@ -231,6 +234,20 @@ def load_menu_icon(key: str) -> QIcon | None:
         icon = QIcon(str(png_path))
         if not icon.isNull():
             return icon
+    return None
+
+
+def _make_logo_pixmap(size: int) -> QPixmap | None:
+    png_path = get_asset_path("icon.png")
+    if png_path.is_file():
+        pix = QPixmap(str(png_path))
+        if not pix.isNull():
+            return pix.scaled(
+                size,
+                size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
     return None
 
 
@@ -245,6 +262,7 @@ class MainWindow(QMainWindow):
         self._cached_update_check: UpdateCheckResult | None = None
         self._sidebar_collapsed: bool = bool(self.config.sidebar_collapsed)
         self._update_available: bool = False
+        self._win32_hicons: list[int] = []
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self._apply_window_icon()
@@ -252,18 +270,59 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(520, 560)
         self._setup_ui()
 
+        if sys.platform == "win32":
+            QTimer.singleShot(200, self._apply_win32_taskbar_icon)
+
         if check_updates_on_start and self.config.auto_check_updates:
             QTimer.singleShot(1200, self._background_update_check)
 
     def _apply_window_icon(self) -> None:
         ico = get_asset_path("icon.ico")
         png = get_asset_path("icon.png")
-        for candidate in (ico, png):
-            if candidate.is_file():
-                icon = QIcon(str(candidate))
-                if not icon.isNull():
-                    self.setWindowIcon(icon)
-                    return
+        icon = QIcon()
+        if ico.is_file():
+            icon = QIcon(str(ico))
+        if png.is_file():
+            icon.addFile(str(png))
+        if not icon.isNull():
+            self.setWindowIcon(icon)
+
+    def _apply_win32_taskbar_icon(self) -> None:
+        """Explicitly set WM_SETICON (ICON_SMALL & ICON_BIG) on the native Win32 HWND for Windows Taskbar."""
+        if sys.platform != "win32":
+            return
+        ico = get_asset_path("icon.ico")
+        if not ico.is_file():
+            return
+        try:
+            user32 = ctypes.windll.user32
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x00000010
+            LR_DEFAULTSIZE = 0x00000040
+            WM_SETICON = 0x0080
+            ICON_SMALL = 0
+            ICON_BIG = 1
+
+            hwnd = int(self.winId())
+            if not hwnd:
+                return
+
+            ico_str = str(ico.resolve())
+            hicon_big = user32.LoadImageW(None, ico_str, IMAGE_ICON, 256, 256, LR_LOADFROMFILE)
+            if not hicon_big:
+                hicon_big = user32.LoadImageW(None, ico_str, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+            hicon_small = user32.LoadImageW(None, ico_str, IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+            if not hicon_small:
+                hicon_small = hicon_big
+
+            if hicon_big:
+                self._win32_hicons.append(hicon_big)
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
+            if hicon_small:
+                self._win32_hicons.append(hicon_small)
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
+        except Exception:
+            pass
 
     def _setup_ui(self) -> None:
         central = QWidget()
@@ -278,44 +337,77 @@ class MainWindow(QMainWindow):
         self.sb_layout.setContentsMargins(12, 16, 12, 14)
         self.sb_layout.setSpacing(6)
 
-        # Top header: Logo + Title + Version + Collapse toggle
-        self.brand_row = QHBoxLayout()
-        self.brand_row.setContentsMargins(2, 0, 2, 10)
-        self.brand_row.setSpacing(8)
+        # --- Expanded Header: [Logo 32x32] [MultiTool / v1.2.1] [Stretch] [◀] ---
+        self.header_expanded = QWidget()
+        self.header_expanded.setStyleSheet("background: transparent;")
+        exp_row = QHBoxLayout(self.header_expanded)
+        exp_row.setContentsMargins(2, 0, 0, 10)
+        exp_row.setSpacing(10)
 
         self.brand_icon_lbl = QLabel()
-        self.brand_icon_lbl.setFixedSize(28, 28)
+        self.brand_icon_lbl.setFixedSize(32, 32)
+        self.brand_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.brand_icon_lbl.setStyleSheet("background: transparent;")
-        png_path = get_asset_path("icon.png")
-        if png_path.is_file():
-            pix = QPixmap(str(png_path))
-            if not pix.isNull():
-                self.brand_icon_lbl.setPixmap(
-                    pix.scaled(
-                        28,
-                        28,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                )
+        pix32 = _make_logo_pixmap(32)
+        if pix32 is not None:
+            self.brand_icon_lbl.setPixmap(pix32)
+
+        brand_text_col = QVBoxLayout()
+        brand_text_col.setContentsMargins(0, 0, 0, 0)
+        brand_text_col.setSpacing(2)
 
         self.brand_lbl = QLabel(APP_NAME)
         self.brand_lbl.setObjectName("BrandTitle")
+
         self.version_badge = QLabel(f"v{APP_VERSION}")
         self.version_badge.setObjectName("VersionBadge")
+        self.version_badge.setFixedHeight(20)
+        ver_row = QHBoxLayout()
+        ver_row.setContentsMargins(0, 0, 0, 0)
+        ver_row.addWidget(self.version_badge)
+        ver_row.addStretch()
 
-        self.btn_toggle_sidebar = QPushButton("◀")
-        self.btn_toggle_sidebar.setObjectName("SidebarToggle")
-        self.btn_toggle_sidebar.setFixedSize(30, 30)
-        self.btn_toggle_sidebar.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle_sidebar.clicked.connect(self.toggle_sidebar)
+        brand_text_col.addWidget(self.brand_lbl)
+        brand_text_col.addLayout(ver_row)
 
-        self.brand_row.addWidget(self.brand_icon_lbl)
-        self.brand_row.addWidget(self.brand_lbl)
-        self.brand_row.addWidget(self.version_badge)
-        self.brand_row.addStretch()
-        self.brand_row.addWidget(self.btn_toggle_sidebar)
-        self.sb_layout.addLayout(self.brand_row)
+        self.btn_collapse = QPushButton("◀")
+        self.btn_collapse.setObjectName("SidebarToggle")
+        self.btn_collapse.setFixedSize(30, 30)
+        self.btn_collapse.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_collapse.setToolTip("Sbalit menu na ikonky")
+        self.btn_collapse.clicked.connect(self.toggle_sidebar)
+
+        exp_row.addWidget(self.brand_icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        exp_row.addLayout(brand_text_col, 1)
+        exp_row.addWidget(self.btn_collapse, 0, Qt.AlignmentFlag.AlignTop)
+
+        # --- Collapsed Header: [Logo 32x32 centered] -> [☰ centered below] ---
+        self.header_collapsed = QWidget()
+        self.header_collapsed.setStyleSheet("background: transparent;")
+        col_layout = QVBoxLayout(self.header_collapsed)
+        col_layout.setContentsMargins(0, 0, 0, 8)
+        col_layout.setSpacing(8)
+        col_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        self.collapsed_icon_lbl = QLabel()
+        self.collapsed_icon_lbl.setFixedSize(32, 32)
+        self.collapsed_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.collapsed_icon_lbl.setStyleSheet("background: transparent;")
+        if pix32 is not None:
+            self.collapsed_icon_lbl.setPixmap(pix32)
+
+        self.btn_expand = QPushButton("☰")
+        self.btn_expand.setObjectName("SidebarToggle")
+        self.btn_expand.setFixedSize(44, 34)
+        self.btn_expand.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_expand.setToolTip("Rozbalit menu")
+        self.btn_expand.clicked.connect(self.toggle_sidebar)
+
+        col_layout.addWidget(self.collapsed_icon_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
+        col_layout.addWidget(self.btn_expand, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.sb_layout.addWidget(self.header_expanded)
+        self.sb_layout.addWidget(self.header_collapsed)
 
         # Navigation buttons (auto-support custom PNG icons in assets/icons/<key>.png)
         for icon_key, emoji, label, idx in MENU_ITEMS:
@@ -388,13 +480,10 @@ class MainWindow(QMainWindow):
     def _apply_sidebar_state(self) -> None:
         collapsed = self._sidebar_collapsed
         self.sidebar.setFixedWidth(SIDEBAR_COLLAPSED_WIDTH if collapsed else SIDEBAR_EXPANDED_WIDTH)
-        self.sb_layout.setContentsMargins(8 if collapsed else 12, 16, 8 if collapsed else 12, 14)
+        self.sb_layout.setContentsMargins(10 if collapsed else 12, 16, 10 if collapsed else 12, 14)
 
-        self.brand_icon_lbl.setVisible(not collapsed)
-        self.brand_lbl.setVisible(not collapsed)
-        self.version_badge.setVisible(not collapsed)
-        self.btn_toggle_sidebar.setText("☰" if collapsed else "◀")
-        self.btn_toggle_sidebar.setToolTip("Rozbalit menu" if collapsed else "Sbalit menu na ikonky")
+        self.header_expanded.setVisible(not collapsed)
+        self.header_collapsed.setVisible(collapsed)
 
         for btn in self._nav_buttons:
             icon_key = str(btn.property("icon_key") or "")

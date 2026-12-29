@@ -26,6 +26,14 @@ from multitool.utils.file_utils import format_duration, format_size, sanitize_fi
 VIDEO_FORMATS = ["mp4", "mkv", "webm", "mov", "avi"]
 AUDIO_FORMATS = ["mp3", "m4a", "wav", "flac", "ogg", "opus"]
 
+VIDEO_FORMAT_CHOICES: list[tuple[str, str]] = [
+    ("mp4", "★ MP4 (doporučeno)"),
+    ("mkv", "MKV (Matroska)"),
+    ("webm", "WEBM (webové video)"),
+    ("mov", "MOV (QuickTime)"),
+    ("avi", "AVI"),
+]
+
 AUDIO_FORMAT_CHOICES: list[tuple[str, str]] = [
     ("mp3", "★ MP3 (doporučeno)"),
     ("m4a", "M4A (AAC)"),
@@ -36,7 +44,7 @@ AUDIO_FORMAT_CHOICES: list[tuple[str, str]] = [
 ]
 
 VIDEO_QUALITIES: list[tuple[str, str]] = [
-    ("best", "Nejlepší dostupná"),
+    ("best", "★ Nejlepší dostupná (doporučeno)"),
     ("2160", "4K (2160p)"),
     ("1440", "2K (1440p)"),
     ("1080", "Full HD (1080p)"),
@@ -48,7 +56,7 @@ VIDEO_QUALITIES: list[tuple[str, str]] = [
 AUDIO_BITRATES: list[tuple[str, str]] = [
     ("320", "320 kbps (nejvyšší)"),
     ("256", "256 kbps (vysoká)"),
-    ("192", "192 kbps (standardní)"),
+    ("192", "★ 192 kbps (doporučeno)"),
     ("128", "128 kbps (kompaktní)"),
     ("0", "Původní / Best"),
 ]

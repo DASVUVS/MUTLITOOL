@@ -26,7 +26,7 @@ from multitool.config import AppConfig
 from multitool.core.downloader import (
     AUDIO_BITRATES,
     AUDIO_FORMAT_CHOICES,
-    VIDEO_FORMATS,
+    VIDEO_FORMAT_CHOICES,
     VIDEO_QUALITIES,
     DownloadRequest,
     RemoteMediaInfo,
@@ -318,17 +318,17 @@ class DownloaderPage(QWidget):
             self.lbl_quality.setText("Audio kvalita:")
             for val, label in AUDIO_BITRATES:
                 self.quality_combo.addItem(label, val)
-            self.quality_combo.setCurrentIndex(2)  # 192 kbps
+            self.quality_combo.setCurrentIndex(2)  # ★ 192 kbps (doporučeno)
         else:
-            for fmt in VIDEO_FORMATS:
-                self.format_combo.addItem(fmt.upper(), fmt)
+            for fmt, label in VIDEO_FORMAT_CHOICES:
+                self.format_combo.addItem(label, fmt)
             self.lbl_quality.setText("Kvalita videa:")
             self._populate_video_qualities()
 
     def _populate_video_qualities(self) -> None:
         self.quality_combo.clear()
         if self._current_info and self._current_info.available_heights:
-            self.quality_combo.addItem("Nejlepší dostupná", "best")
+            self.quality_combo.addItem("★ Nejlepší dostupná (doporučeno)", "best")
             for h in self._current_info.available_heights:
                 tag = " (4K)" if h >= 2160 else " (2K)" if h >= 1440 else " (Full HD)" if h == 1080 else " (HD)" if h == 720 else ""
                 self.quality_combo.addItem(f"{h}p{tag}", str(h))

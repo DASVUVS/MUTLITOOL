@@ -25,6 +25,7 @@ from multitool.config import AppConfig
 from multitool.core.converter import (
     CATEGORY_LABELS,
     FORMAT_DESCRIPTIONS,
+    RECOMMENDED_TARGET_BY_CATEGORY,
     ConversionOptions,
     FileCategory,
     convert_file,
@@ -180,7 +181,7 @@ class ConverterPage(QWidget):
         self.vid_res_lbl = QLabel("Rozlišení videa:")
         self.vid_res_lbl.setObjectName("MutedLabel")
         self.vid_res_combo = QComboBox()
-        self.vid_res_combo.addItem("Původní", "")
+        self.vid_res_combo.addItem("★ Původní (doporučeno)", "")
         self.vid_res_combo.addItem("4K (2160p)", "2160")
         self.vid_res_combo.addItem("1440p", "1440")
         self.vid_res_combo.addItem("Full HD (1080p)", "1080")
@@ -192,7 +193,7 @@ class ConverterPage(QWidget):
         self.vid_crf_lbl.setObjectName("MutedLabel")
         self.vid_crf_combo = QComboBox()
         self.vid_crf_combo.addItem("Vysoká (CRF 18)", 18)
-        self.vid_crf_combo.addItem("Vyvážená (CRF 23)", 23)
+        self.vid_crf_combo.addItem("★ Vyvážená — CRF 23 (doporučeno)", 23)
         self.vid_crf_combo.addItem("Kompaktní (CRF 28)", 28)
         self.vid_crf_combo.setCurrentIndex(1)
 
@@ -201,7 +202,8 @@ class ConverterPage(QWidget):
         self.aud_br_lbl.setObjectName("MutedLabel")
         self.aud_br_combo = QComboBox()
         for br in ("320k", "256k", "192k", "128k"):
-            self.aud_br_combo.addItem(f"{br.replace('k', ' kbps')}", br)
+            label = "★ 192 kbps (doporučeno)" if br == "192k" else f"{br.replace('k', ' kbps')}"
+            self.aud_br_combo.addItem(label, br)
         self.aud_br_combo.setCurrentIndex(2)
 
         # PDF DPI
@@ -209,7 +211,7 @@ class ConverterPage(QWidget):
         self.pdf_dpi_lbl.setObjectName("MutedLabel")
         self.pdf_dpi_combo = QComboBox()
         self.pdf_dpi_combo.addItem("150 DPI (rychlé)", 150)
-        self.pdf_dpi_combo.addItem("200 DPI (standardní)", 200)
+        self.pdf_dpi_combo.addItem("★ 200 DPI (doporučeno)", 200)
         self.pdf_dpi_combo.addItem("300 DPI (tisková kvalita)", 300)
         self.pdf_dpi_combo.setCurrentIndex(1)
 
@@ -345,9 +347,25 @@ class ConverterPage(QWidget):
                 self.format_combo.setEnabled(False)
                 self.btn_convert.setEnabled(False)
             else:
+                recommended_fmt = ""
+                if len(categories) == 1:
+                    only_cat = next(iter(categories))
+                    rec = RECOMMENDED_TARGET_BY_CATEGORY.get(only_cat, "")
+                    if len(self._files) == 1:
+                        src_ext = self._files[0].suffix.lstrip(".").lower()
+                        if src_ext == "jpeg":
+                            src_ext = "jpg"
+                        if rec == src_ext:
+                            # If user dropped PNG, recommend WEBP/JPG; if MP4, recommend MP3 or MKV, etc.
+                            rec = common_targets[0]
+                    if rec in common_targets:
+                        recommended_fmt = rec
+                        common_targets = [rec] + [t for t in common_targets if t != rec]
+
                 for fmt in common_targets:
                     desc = FORMAT_DESCRIPTIONS.get(fmt, fmt.upper())
-                    self.format_combo.addItem(desc, fmt)
+                    label = f"★ {desc} (doporučeno)" if fmt == recommended_fmt else desc
+                    self.format_combo.addItem(label, fmt)
                 self.format_combo.setEnabled(True)
                 self.btn_convert.setEnabled(True)
 

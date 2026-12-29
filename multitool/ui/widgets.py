@@ -6,15 +6,51 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent, QMouseEvent
 from PySide6.QtWidgets import (
+    QAbstractSlider,
+    QAbstractSpinBox,
+    QComboBox,
     QFileDialog,
     QFrame,
     QLabel,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
+
+
+class NoWheelChangeFilter(QObject):
+    """Global Qt event filter that blocks MouseWheel from changing dropdown/spinbox/slider values.
+
+    Instead of modifying the hovered control's value, forwards the scroll event to
+    the nearest enclosing QScrollArea so page scrolling stays smooth and predictable.
+    """
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Wheel and isinstance(
+            watched, (QComboBox, QAbstractSpinBox, QAbstractSlider)
+        ):
+            # Allow scrolling inside an open combo dropdown popup list
+            if isinstance(watched, QComboBox) and watched.view() and watched.view().isVisible():
+                return False
+
+            # Forward wheel scroll to nearest parent QScrollArea
+            parent = watched.parentWidget()
+            while parent is not None:
+                if isinstance(parent, QScrollArea):
+                    bar = parent.verticalScrollBar()
+                    if bar is not None and bar.isVisible():
+                        delta = event.angleDelta().y()  # type: ignore[attr-defined]
+                        if delta:
+                            step = int(-delta / 120 * 48)
+                            bar.setValue(bar.value() + step)
+                    break
+                parent = parent.parentWidget()
+            event.ignore()
+            return True
+        return super().eventFilter(watched, event)
 
 
 class WorkerThread(QThread):

@@ -54,6 +54,14 @@ TARGET_FORMATS: dict[FileCategory, list[str]] = {
     FileCategory.UNSUPPORTED: [],
 }
 
+RECOMMENDED_TARGET_BY_CATEGORY: dict[FileCategory, str] = {
+    FileCategory.IMAGE: "png",
+    FileCategory.VIDEO: "mp4",
+    FileCategory.AUDIO: "mp3",
+    FileCategory.PDF: "png",
+    FileCategory.OFFICE: "pdf",
+}
+
 FORMAT_DESCRIPTIONS: dict[str, str] = {
     "png": "PNG — bezztrátový obrázek s průhledností",
     "jpg": "JPG — komprimovaný obrázek (malá velikost)",

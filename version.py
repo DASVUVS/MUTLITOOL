@@ -5,7 +5,7 @@ and BUILD_DATE are automatically populated with the exact git commit & timestamp
 """
 
 APP_NAME = "MultiTool"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 BUILD_COMMIT = "dev"
 BUILD_SHORT_SHA = "dev"
 BUILD_DATE = ""
