@@ -108,6 +108,7 @@ class UpdateDialog(QDialog):
         self.changelog_box.setVisible(False)
         self.btn_apply.setVisible(False)
         self.btn_recheck.setEnabled(False)
+        self.progress.setRange(0, 0)
         self.progress.setVisible(True)
 
         self._worker = SimpleWorkerThread(check_for_updates, self.config.github_token, parent=self)
@@ -153,22 +154,31 @@ class UpdateDialog(QDialog):
         self.btn_apply.setEnabled(False)
         self.btn_recheck.setEnabled(False)
         self.btn_close.setEnabled(False)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
         self.progress.setVisible(True)
         self.header_lbl.setText("⬇️ Probíhá aktualizace…")
         self.detail_lbl.setText("Stahuji a instaluji nejnovější verzi…")
 
-        self._worker = SimpleWorkerThread(
-            apply_update,
-            self._check_result,
-            self.config.github_token,
-            True,
-            pass_status_cb=True,
-            parent=self,
-        )
-        self._worker.status.connect(self.detail_lbl.setText)
+        from multitool.ui.widgets import WorkerThread
+
+        def _apply_wrapper(progress_cb=None, cancel_event=None):
+            return apply_update(
+                self._check_result,
+                github_token=self.config.github_token,
+                also_update_ytdlp=True,
+                progress_cb=progress_cb,
+            )
+
+        self._worker = WorkerThread(_apply_wrapper, parent=self)
+        self._worker.progress.connect(self._on_apply_progress)
         self._worker.finished_ok.connect(self._on_apply_finished)
         self._worker.failed.connect(self._on_error)
         self._worker.start()
+
+    def _on_apply_progress(self, pct: float, msg: str) -> None:
+        self.progress.setValue(int(max(0, min(100, pct))))
+        self.detail_lbl.setText(msg)
 
     def _on_apply_finished(self, result: UpdateApplyResult) -> None:
         self.progress.setVisible(False)
@@ -184,8 +194,8 @@ class UpdateDialog(QDialog):
         self.header_lbl.setText("✅ Aktualizace dokončena!")
         self.detail_lbl.setText(result.message)
         if result.needs_restart:
-            QMessageBox.information(self, "Aktualizace hotova", result.message)
             if not result.launched_external_updater:
+                QMessageBox.information(self, "Aktualizace hotova", result.message)
                 relaunch_application()
             QApplication.quit()
 

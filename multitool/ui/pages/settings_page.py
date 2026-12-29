@@ -147,25 +147,30 @@ class SettingsPage(QWidget):
         upd_layout.setContentsMargins(16, 14, 16, 14)
         upd_layout.setSpacing(10)
 
+        is_exe = getattr(sys, "frozen", False)
         install_mode = (
-            "Standalone (.exe)"
-            if getattr(sys, "frozen", False)
-            else ("Git repozitář (přímé aktualizace z main)" if is_git_installation() else "Přenosná složka (ZIP)")
+            "Samostatný MultiTool.exe (GitHub Releases: latest)"
+            if is_exe
+            else ("Git repozitář (vývojový režim)" if is_git_installation() else "Přenosná složka")
         )
-        lbl_upd = QLabel(f"🔄 Aktualizace aplikace — v{APP_VERSION}")
+        from version import BUILD_DATE, BUILD_SHORT_SHA
+
+        ver_extra = f" ({BUILD_SHORT_SHA})" if BUILD_SHORT_SHA and BUILD_SHORT_SHA != "dev" else ""
+        date_extra = f"  •  Sestaveno: {BUILD_DATE}" if BUILD_DATE else ""
+        lbl_upd = QLabel(f"🔄 Aktualizace aplikace — v{APP_VERSION}{ver_extra}")
         lbl_upd.setObjectName("SectionLabel")
-        lbl_mode = QLabel(f"Režim instalace: {install_mode}  •  Repozitář: {GITHUB_REPO_URL}")
+        lbl_mode = QLabel(f"Režim: {install_mode}{date_extra}\nRepozitář: {GITHUB_REPO_URL}")
         lbl_mode.setObjectName("MutedLabel")
         lbl_mode.setWordWrap(True)
 
         self.auto_update_check = QCheckBox("Automaticky kontrolovat aktualizace po spuštění aplikace")
         self.auto_update_check.setChecked(self.config.auto_check_updates)
 
-        lbl_tok = QLabel("GitHub Token (volitelné — jen pro soukromý repozitář bez Gitu):")
+        lbl_tok = QLabel("GitHub Token (volitelné — nutné pouze pokud je repozitář na GitHubu soukromý / Private):")
         lbl_tok.setObjectName("MutedLabel")
         self.token_input = QLineEdit(self.config.github_token)
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.token_input.setPlaceholderText("ghp_… (při použití git clone není potřeba)")
+        self.token_input.setPlaceholderText("ghp_… (pro veřejný repozitář nechte prázdné)")
 
         upd_btn_row = QHBoxLayout()
         self.btn_check_update = QPushButton("🔄 Zkontrolovat a aktualizovat aplikaci")
@@ -174,6 +179,7 @@ class SettingsPage(QWidget):
 
         self.btn_update_ytdlp = QPushButton("⬆️ Aktualizovat pouze yt-dlp")
         self.btn_update_ytdlp.clicked.connect(self._update_ytdlp)
+        self.btn_update_ytdlp.setVisible(not is_exe)
 
         upd_btn_row.addWidget(self.btn_check_update)
         upd_btn_row.addWidget(self.btn_update_ytdlp)

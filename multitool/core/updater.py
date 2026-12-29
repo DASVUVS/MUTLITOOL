@@ -1,8 +1,10 @@
-"""One-click self-updater supporting Git clones, GitHub Releases (.exe), and ZIP updates."""
+"""One-click self-updater for standalone MultiTool.exe (GitHub Releases 'latest') and dev installs."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,16 +17,28 @@ from typing import Callable
 import requests
 
 from multitool.utils.ffmpeg_helper import get_subprocess_flags
-from version import APP_VERSION, GITHUB_BRANCH, GITHUB_OWNER, GITHUB_REPO
+from version import (
+    APP_VERSION,
+    BUILD_COMMIT,
+    BUILD_DATE,
+    BUILD_SHORT_SHA,
+    GITHUB_BRANCH,
+    GITHUB_OWNER,
+    GITHUB_RELEASE_TAG,
+    GITHUB_REPO,
+)
 
 StatusCallback = Callable[[str], None]
+ProgressCallback = Callable[[float, str], None]
+
+_COMMIT_MARKER_RE = re.compile(r"Commit:\s*`?([0-9a-fA-F]{7,40})`?")
 
 
 @dataclass
 class UpdateCheckResult:
     """Result of checking for application updates."""
 
-    mode: str                          # "git", "release", "zip"
+    mode: str                          # "release", "git", "zip"
     has_update: bool
     current_version: str
     latest_version: str
@@ -33,6 +47,8 @@ class UpdateCheckResult:
     commits_behind: int = 0
     download_url: str = ""
     asset_name: str = ""
+    remote_commit: str = ""
+    remote_date: str = ""
     auth_required: bool = False
     error: str = ""
 
@@ -47,16 +63,21 @@ class UpdateApplyResult:
     launched_external_updater: bool = False
 
 
+def is_frozen_exe() -> bool:
+    """Return True when running from a PyInstaller-packaged executable (.exe)."""
+    return bool(getattr(sys, "frozen", False))
+
+
 def get_app_root() -> Path:
     """Return the root directory of the installed application."""
-    if getattr(sys, "frozen", False):
+    if is_frozen_exe():
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[2]
 
 
 def is_git_installation() -> bool:
-    """Return True if running from a local Git checkout with git available."""
-    if getattr(sys, "frozen", False):
+    """Return True only in non-frozen developer checkouts with git available."""
+    if is_frozen_exe():
         return False
     root = get_app_root()
     return (root / ".git").exists() and shutil.which("git") is not None
@@ -69,20 +90,21 @@ def _resolve_github_token(explicit_token: str = "") -> str:
     env_tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
     if env_tok.strip():
         return env_tok.strip()
-    gh_bin = shutil.which("gh")
-    if gh_bin:
-        try:
-            res = subprocess.run(
-                [gh_bin, "auth", "token"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                creationflags=get_subprocess_flags(),
-            )
-            if res.returncode == 0 and res.stdout.strip():
-                return res.stdout.strip()
-        except Exception:
-            pass
+    if not is_frozen_exe():
+        gh_bin = shutil.which("gh")
+        if gh_bin:
+            try:
+                res = subprocess.run(
+                    [gh_bin, "auth", "token"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    creationflags=get_subprocess_flags(),
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+            except Exception:
+                pass
     return ""
 
 
@@ -114,6 +136,24 @@ def compare_versions(current: str, latest: str) -> bool:
     return l > c
 
 
+def _is_commit_newer(local_commit: str, remote_commit: str, local_date: str = "", remote_date: str = "") -> bool:
+    """Determine if a remote rolling 'latest' release differs from the running build."""
+    local_c = (local_commit or "").strip().lower()
+    remote_c = (remote_commit or "").strip().lower()
+
+    if remote_c:
+        if not local_c or local_c == "dev":
+            return True
+        # Match full or prefix SHA
+        if local_c == remote_c or remote_c.startswith(local_c) or local_c.startswith(remote_c):
+            return False
+        return True
+
+    if remote_date and local_date:
+        return remote_date.strip() > local_date.strip()
+    return False
+
+
 def _run_git(args: list[str], cwd: Path, timeout: int = 30) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -127,9 +167,185 @@ def _run_git(args: list[str], cwd: Path, timeout: int = 30) -> subprocess.Comple
     )
 
 
+def _fetch_release_version_json(assets: list[dict], token: str) -> dict | None:
+    """Download optional version.json asset from the GitHub Release for exact commit/date metadata."""
+    for asset in assets:
+        if str(asset.get("name") or "").lower() == "version.json":
+            url = str(asset.get("url") if token else asset.get("browser_download_url"))
+            if not url:
+                continue
+            headers = _github_headers(token)
+            if "api.github.com" in url:
+                headers["Accept"] = "application/octet-stream"
+            try:
+                resp = requests.get(url, headers=headers, timeout=15)
+                if resp.status_code == 200:
+                    return resp.json()
+            except Exception:
+                return None
+    return None
+
+
+def _check_github_release(github_token: str = "") -> UpdateCheckResult:
+    """Check the fixed 'latest' GitHub Release (with fallback to /releases/latest)."""
+    token = _resolve_github_token(github_token)
+    headers = _github_headers(token)
+
+    current_label = f"v{APP_VERSION}"
+    if BUILD_SHORT_SHA and BUILD_SHORT_SHA != "dev":
+        current_label = f"v{APP_VERSION} ({BUILD_SHORT_SHA})"
+
+    # Primary: fixed rolling tag 'latest', fallback: GitHub's /releases/latest
+    candidate_urls = [
+        f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/tags/{GITHUB_RELEASE_TAG}",
+        f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest",
+    ]
+
+    last_status = 0
+    last_text = ""
+    release_data: dict | None = None
+
+    try:
+        for url in candidate_urls:
+            resp = requests.get(url, headers=headers, timeout=15)
+            last_status = resp.status_code
+            last_text = resp.text[:300]
+            if resp.status_code == 200:
+                release_data = resp.json()
+                break
+    except Exception as exc:
+        return UpdateCheckResult(
+            mode="release",
+            has_update=False,
+            current_version=current_label,
+            latest_version="?",
+            summary="Chyba připojení k GitHubu. Zkontrolujte připojení k internetu.",
+            error=str(exc),
+        )
+
+    if release_data is None:
+        if last_status in (401, 403, 404):
+            if not token:
+                return UpdateCheckResult(
+                    mode="release",
+                    has_update=False,
+                    current_version=current_label,
+                    latest_version="?",
+                    summary=(
+                        "Aktualizace nebyla nalezena. Pokud je repozitář DASVUVS/MUTLITOOL soukromý, "
+                        "buď ho na GitHubu přepněte na Public, nebo zadejte GitHub Token v Nastavení."
+                    ),
+                    auth_required=True,
+                )
+            return UpdateCheckResult(
+                mode="release",
+                has_update=False,
+                current_version=current_label,
+                latest_version=current_label,
+                summary="V repozitáři zatím není vydaný žádný Release (tag 'latest').",
+            )
+        return UpdateCheckResult(
+            mode="release",
+            has_update=False,
+            current_version=current_label,
+            latest_version="?",
+            summary=f"GitHub vrátil neočekávaný stav ({last_status}).",
+            error=last_text,
+        )
+
+    assets = release_data.get("assets") or []
+    body = str(release_data.get("body") or "").strip()
+    tag = str(release_data.get("tag_name") or GITHUB_RELEASE_TAG).strip()
+    published_at = str(release_data.get("published_at") or release_data.get("created_at") or "").strip()
+
+    # Locate MultiTool.exe asset
+    exe_url = ""
+    exe_name = ""
+    for asset in assets:
+        name = str(asset.get("name") or "")
+        if name.lower().endswith(".exe"):
+            exe_url = str(asset.get("url") if token else asset.get("browser_download_url"))
+            exe_name = name
+            break
+
+    # Extract exact build metadata from version.json asset (preferred) or release body
+    meta = _fetch_release_version_json(assets, token) or {}
+    remote_commit = str(meta.get("commit_sha") or "").strip()
+    remote_short = str(meta.get("short_sha") or (remote_commit[:7] if remote_commit else "")).strip()
+    remote_ver = str(meta.get("version") or "").strip()
+    remote_date = str(meta.get("built_at") or published_at).strip()
+    commit_msg = str(meta.get("commit_message") or "").strip()
+
+    if not remote_commit and body:
+        m = _COMMIT_MARKER_RE.search(body)
+        if m:
+            remote_commit = m.group(1)
+            remote_short = remote_commit[:7]
+
+    # Decide if update is available
+    if remote_commit:
+        has_update = _is_commit_newer(BUILD_COMMIT, remote_commit, BUILD_DATE, remote_date)
+    elif remote_ver:
+        has_update = compare_versions(APP_VERSION, remote_ver)
+    elif tag and tag.lower() != "latest":
+        has_update = compare_versions(APP_VERSION, tag)
+    else:
+        has_update = bool(remote_date and BUILD_DATE and remote_date > BUILD_DATE)
+
+    latest_label = f"v{remote_ver or APP_VERSION}"
+    if remote_short:
+        latest_label += f" ({remote_short})"
+    elif tag and tag.lower() != "latest":
+        latest_label = tag
+
+    changelog_parts: list[str] = []
+    if commit_msg:
+        changelog_parts.append(f"Poslední změna: {commit_msg}")
+    if remote_date:
+        changelog_parts.append(f"Datum sestavení: {remote_date}")
+    if body:
+        changelog_parts.append(body)
+
+    if not exe_url:
+        return UpdateCheckResult(
+            mode="release",
+            has_update=False,
+            current_version=current_label,
+            latest_version=latest_label,
+            summary="Release byl nalezen, ale zatím neobsahuje soubor MultiTool.exe (možná se právě sestavuje).",
+            changelog="\n\n".join(changelog_parts),
+            remote_commit=remote_commit,
+            remote_date=remote_date,
+        )
+
+    return UpdateCheckResult(
+        mode="release",
+        has_update=has_update,
+        current_version=current_label,
+        latest_version=latest_label,
+        summary=(
+            f"Je dostupná nová verze {latest_label}!"
+            if has_update
+            else "Používáte nejnovější verzi MultiTool.exe."
+        ),
+        changelog="\n\n".join(changelog_parts),
+        download_url=exe_url,
+        asset_name=exe_name,
+        remote_commit=remote_commit,
+        remote_date=remote_date,
+    )
+
+
 def check_for_updates(github_token: str = "") -> UpdateCheckResult:
-    """Check whether a newer version is available on GitHub."""
-    # 1. Primary path: Git clone (seamless for private & public repos via Windows Git Credential Manager)
+    """Check whether a newer version is available on GitHub.
+
+    - In standalone MultiTool.exe: ALWAYS checks GitHub Releases (never uses git).
+    - In developer Git checkout: uses git fetch/rev-list.
+    - In non-git Python folder: falls back to GitHub Releases / zipball.
+    """
+    if is_frozen_exe():
+        return _check_github_release(github_token)
+
     if is_git_installation():
         root = get_app_root()
         try:
@@ -183,112 +399,13 @@ def check_for_updates(github_token: str = "") -> UpdateCheckResult:
                 error=str(exc),
             )
 
-    # 2. Frozen .exe or non-git folder: Check GitHub Releases API (fallback to main branch zipball)
-    token = _resolve_github_token(github_token)
-    headers = _github_headers(token)
-    is_frozen = getattr(sys, "frozen", False)
-    mode = "release" if is_frozen else "zip"
-
-    rel_url = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
-    try:
-        resp = requests.get(rel_url, headers=headers, timeout=15)
-        if resp.status_code == 200:
-            data = resp.json()
-            tag = str(data.get("tag_name") or "").strip()
-            body = str(data.get("body") or "").strip()
-            assets = data.get("assets") or []
-
-            download_url = ""
-            asset_name = ""
-            if is_frozen:
-                for asset in assets:
-                    name = str(asset.get("name") or "")
-                    if name.lower().endswith(".exe") or name.lower().endswith(".zip"):
-                        # Use API asset URL when authenticated so private repos work
-                        download_url = str(asset.get("url") if token else asset.get("browser_download_url"))
-                        asset_name = name
-                        break
-            else:
-                download_url = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/zipball/{GITHUB_BRANCH}"
-                asset_name = f"{GITHUB_REPO}-{GITHUB_BRANCH}.zip"
-
-            has_update = compare_versions(APP_VERSION, tag) if tag else False
-            return UpdateCheckResult(
-                mode=mode,
-                has_update=has_update,
-                current_version=f"v{APP_VERSION}",
-                latest_version=tag or f"v{APP_VERSION}",
-                summary=(
-                    f"Je dostupná nová verze {tag}!"
-                    if has_update
-                    else "Používáte nejnovější verzi aplikace."
-                ),
-                changelog=body,
-                download_url=download_url,
-                asset_name=asset_name,
-            )
-
-        if resp.status_code in (401, 403, 404) and not is_frozen:
-            # Either no releases yet OR private repo without token — try branch commit endpoint
-            commit_url = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/commits/{GITHUB_BRANCH}"
-            c_resp = requests.get(commit_url, headers=headers, timeout=15)
-            if c_resp.status_code == 200:
-                c_data = c_resp.json()
-                sha = str(c_data.get("sha") or "")[:7]
-                msg = str(c_data.get("commit", {}).get("message") or "").splitlines()[0]
-                return UpdateCheckResult(
-                    mode="zip",
-                    has_update=True,
-                    current_version=f"v{APP_VERSION}",
-                    latest_version=f"main ({sha})",
-                    summary="Lze stáhnout nejnovější verzi z větve main.",
-                    changelog=f"• {msg} ({sha})",
-                    download_url=f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/zipball/{GITHUB_BRANCH}",
-                    asset_name=f"{GITHUB_REPO}-main.zip",
-                )
-            if c_resp.status_code in (401, 403, 404):
-                return UpdateCheckResult(
-                    mode=mode,
-                    has_update=False,
-                    current_version=f"v{APP_VERSION}",
-                    latest_version="?",
-                    summary="Repozitář je soukromý — nastavte GitHub token v Nastavení nebo spusťte aplikaci přes git clone.",
-                    auth_required=True,
-                )
-
-        if resp.status_code == 404 and is_frozen:
-            return UpdateCheckResult(
-                mode="release",
-                has_update=False,
-                current_version=f"v{APP_VERSION}",
-                latest_version=f"v{APP_VERSION}",
-                summary="Zatím nebyl nalezen žádný GitHub Release (nebo je repozitář soukromý bez tokenu).",
-                auth_required=not bool(token),
-            )
-
-        return UpdateCheckResult(
-            mode=mode,
-            has_update=False,
-            current_version=f"v{APP_VERSION}",
-            latest_version="?",
-            summary=f"GitHub vrátil neočekávaný stav ({resp.status_code}).",
-            error=resp.text[:300],
-        )
-    except Exception as exc:
-        return UpdateCheckResult(
-            mode=mode,
-            has_update=False,
-            current_version=f"v{APP_VERSION}",
-            latest_version="?",
-            summary="Chyba připojení k GitHubu.",
-            error=str(exc),
-        )
+    return _check_github_release(github_token)
 
 
 def update_yt_dlp_package(status_cb: StatusCallback | None = None) -> tuple[bool, str]:
-    """Upgrade yt-dlp using the active Python interpreter (non-frozen mode)."""
-    if getattr(sys, "frozen", False):
-        return False, "V režimu .exe se yt-dlp aktualizuje společně s novou verzí aplikace."
+    """Upgrade yt-dlp using the active Python interpreter (non-frozen mode only)."""
+    if is_frozen_exe():
+        return False, "V režimu MultiTool.exe se yt-dlp aktualizuje automaticky společně s novou verzí aplikace."
     if status_cb:
         status_cb("Aktualizuji yt-dlp (YouTube/TikTok/IG/X)…")
     try:
@@ -308,19 +425,127 @@ def update_yt_dlp_package(status_cb: StatusCallback | None = None) -> tuple[bool
         return False, f"Chyba při aktualizaci yt-dlp: {exc}"
 
 
+def build_windows_exe_updater_script(
+    current_exe: Path,
+    downloaded_exe: Path,
+    pid: int,
+    tmp_dir: Path,
+) -> str:
+    """Generate a resilient Windows .bat script that swaps MultiTool.exe and restarts it."""
+    return (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal\r\n"
+        f"set \"TARGET={current_exe}\"\r\n"
+        f"set \"NEWFILE={downloaded_exe}\"\r\n"
+        f"set \"TMPDIR={tmp_dir}\"\r\n"
+        f"set \"OLDPID={pid}\"\r\n"
+        "set /a TRIES=0\r\n"
+        ":wait_exit\r\n"
+        "tasklist /FI \"PID eq %OLDPID%\" 2>NUL | find /I \"%OLDPID%\" >NUL\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  timeout /t 1 /nobreak >NUL\r\n"
+        "  set /a TRIES+=1\r\n"
+        "  if %TRIES% LSS 30 goto wait_exit\r\n"
+        ")\r\n"
+        "set /a SWAP_TRIES=0\r\n"
+        ":swap_file\r\n"
+        "move /Y \"%NEWFILE%\" \"%TARGET%\" >NUL 2>&1\r\n"
+        "if errorlevel 1 (\r\n"
+        "  timeout /t 1 /nobreak >NUL\r\n"
+        "  set /a SWAP_TRIES+=1\r\n"
+        "  if %SWAP_TRIES% LSS 15 goto swap_file\r\n"
+        "  copy /Y \"%NEWFILE%\" \"%TARGET%\" >NUL 2>&1\r\n"
+        ")\r\n"
+        "start \"\" \"%TARGET%\"\r\n"
+        "timeout /t 2 /nobreak >NUL\r\n"
+        "rmdir /S /Q \"%TMPDIR%\" >NUL 2>&1\r\n"
+        "del \"%~f0\" >NUL 2>&1\r\n"
+    )
+
+
 def apply_update(
     check: UpdateCheckResult,
     github_token: str = "",
     also_update_ytdlp: bool = True,
     status_cb: StatusCallback | None = None,
+    progress_cb: ProgressCallback | None = None,
 ) -> UpdateApplyResult:
     """Apply an available update and prepare application restart."""
     root = get_app_root()
 
-    # 1. Git pull mode
-    if check.mode == "git" and is_git_installation():
+    def _emit(pct: float, msg: str) -> None:
         if status_cb:
-            status_cb("Stahuji nové soubory z GitHubu (git pull)…")
+            status_cb(msg)
+        if progress_cb:
+            progress_cb(pct, msg)
+
+    # 1. Standalone MultiTool.exe mode (GitHub Releases -> download -> temp .bat swap -> restart)
+    if check.mode == "release" and is_frozen_exe():
+        if not check.download_url:
+            return UpdateApplyResult(
+                success=False,
+                message="V nejnovějším Release nebyl nalezen soubor MultiTool.exe.",
+            )
+
+        token = _resolve_github_token(github_token)
+        headers = _github_headers(token)
+        if "api.github.com" in check.download_url:
+            headers["Accept"] = "application/octet-stream"
+
+        _emit(2.0, f"Stahuji {check.asset_name or 'MultiTool.exe'}…")
+
+        tmp_dir = Path(tempfile.mkdtemp(prefix="multitool_update_"))
+        downloaded_file = tmp_dir / (check.asset_name or "MultiTool_new.exe")
+        with requests.get(check.download_url, headers=headers, stream=True, timeout=180) as resp:
+            resp.raise_for_status()
+            total = int(resp.headers.get("content-length") or 0)
+            downloaded = 0
+            with downloaded_file.open("wb") as f:
+                for chunk in resp.iter_content(chunk_size=131072):
+                    if chunk:
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        if total > 0:
+                            pct = min(98.0, (downloaded / total) * 98.0)
+                            mb_done = downloaded / (1024 * 1024)
+                            mb_tot = total / (1024 * 1024)
+                            _emit(pct, f"Stahuji novou verzi… {mb_done:.1f} / {mb_tot:.1f} MB ({pct:.0f}%)")
+
+        if not downloaded_file.is_file() or downloaded_file.stat().st_size < 100_000:
+            return UpdateApplyResult(
+                success=False,
+                message="Stažený soubor je neplatný nebo poškozený. Aktualizace byla zrušena.",
+            )
+
+        if sys.platform == "win32":
+            current_exe = Path(sys.executable).resolve()
+            pid = os.getpid()
+            bat_path = tmp_dir / "apply_update.bat"
+            bat_content = build_windows_exe_updater_script(current_exe, downloaded_file, pid, tmp_dir)
+            bat_path.write_text(bat_content, encoding="utf-8")
+
+            _emit(100.0, "Spouštím výměnu souboru a restart…")
+            subprocess.Popen(
+                ["cmd", "/c", str(bat_path)],
+                creationflags=get_subprocess_flags(),
+            )
+            return UpdateApplyResult(
+                success=True,
+                message="Nová verze MultiTool.exe byla stažena. Aplikace se nyní zavře, přepíše a sama znovu spustí.",
+                needs_restart=True,
+                launched_external_updater=True,
+            )
+
+        return UpdateApplyResult(
+            success=True,
+            message=f"Nová verze byla stažena do: {downloaded_file}",
+            needs_restart=False,
+        )
+
+    # 2. Developer Git pull mode
+    if check.mode == "git" and is_git_installation():
+        _emit(15.0, "Stahuji nové soubory z GitHubu (git pull)…")
         pull = _run_git(["pull", "--ff-only", "origin", GITHUB_BRANCH], root, timeout=60)
         if pull.returncode != 0:
             err = (pull.stderr or pull.stdout).strip()
@@ -331,8 +556,7 @@ def apply_update(
 
         req_file = root / "requirements.txt"
         if req_file.exists():
-            if status_cb:
-                status_cb("Kontroluji a instaluji případné nové knihovny…")
+            _emit(55.0, "Kontroluji a instaluji případné nové knihovny…")
             pip_res = subprocess.run(
                 [sys.executable, "-m", "pip", "install", "-r", str(req_file)],
                 cwd=str(root),
@@ -350,84 +574,26 @@ def apply_update(
                 )
 
         if also_update_ytdlp:
+            _emit(80.0, "Aktualizuji yt-dlp…")
             update_yt_dlp_package(status_cb)
 
+        _emit(100.0, "Aktualizace dokončena!")
         return UpdateApplyResult(
             success=True,
             message="Aktualizace dokončena! Aplikace se nyní restartuje.",
             needs_restart=True,
         )
 
-    # 2. Frozen Windows .exe mode
-    if check.mode == "release" and getattr(sys, "frozen", False):
-        if not check.download_url:
-            return UpdateApplyResult(
-                success=False,
-                message="V nejnovějším Release nebyl nalezen instalační soubor (.exe).",
-            )
+    # 3. Non-git Python source folder fallback
+    if check.download_url and not is_frozen_exe():
         token = _resolve_github_token(github_token)
         headers = _github_headers(token)
-        if "api.github.com" in check.download_url:
-            headers["Accept"] = "application/octet-stream"
-
-        if status_cb:
-            status_cb(f"Stahuji {check.asset_name or 'aktualizaci'}…")
-
-        tmp_dir = Path(tempfile.mkdtemp(prefix="multitool_update_"))
-        downloaded_file = tmp_dir / (check.asset_name or "MultiTool_new.exe")
-        with requests.get(check.download_url, headers=headers, stream=True, timeout=120) as resp:
-            resp.raise_for_status()
-            with downloaded_file.open("wb") as f:
-                for chunk in resp.iter_content(chunk_size=131072):
-                    if chunk:
-                        f.write(chunk)
-
-        if sys.platform == "win32" and downloaded_file.suffix.lower() == ".exe":
-            current_exe = Path(sys.executable).resolve()
-            pid = os.getpid()
-            bat_path = tmp_dir / "apply_update.bat"
-            bat_content = (
-                "@echo off\r\n"
-                "chcp 65001 >nul\r\n"
-                f"echo Cekam na ukonceni MultiTool (PID {pid})...\r\n"
-                ":waitloop\r\n"
-                f'tasklist /FI "PID eq {pid}" 2>NUL | find /I "{pid}" >NUL\r\n'
-                "if not errorlevel 1 (\r\n"
-                "  timeout /t 1 /nobreak >NUL\r\n"
-                "  goto waitloop\r\n"
-                ")\r\n"
-                f'move /Y "{downloaded_file}" "{current_exe}"\r\n'
-                f'start "" "{current_exe}"\r\n'
-                'del "%~f0"\r\n'
-            )
-            bat_path.write_text(bat_content, encoding="utf-8")
-            subprocess.Popen(
-                ["cmd", "/c", str(bat_path)],
-                creationflags=get_subprocess_flags(),
-            )
-            return UpdateApplyResult(
-                success=True,
-                message="Aktualizace byla stažena. Aplikace se zavře a spustí novou verzi.",
-                needs_restart=True,
-                launched_external_updater=True,
-            )
-
-        return UpdateApplyResult(
-            success=True,
-            message=f"Aktualizace byla stažena do: {downloaded_file}",
-            needs_restart=False,
-        )
-
-    # 3. Non-git Python source folder: download GitHub zipball and overlay code files
-    if check.download_url:
-        token = _resolve_github_token(github_token)
-        headers = _github_headers(token)
-        if status_cb:
-            status_cb("Stahuji balíček aktualizace z GitHubu…")
+        zip_url = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/zipball/{GITHUB_BRANCH}"
+        _emit(20.0, "Stahuji balíček aktualizace z GitHubu…")
 
         with tempfile.TemporaryDirectory(prefix="multitool_zip_") as tmp_dir:
             zip_path = Path(tmp_dir) / "update.zip"
-            with requests.get(check.download_url, headers=headers, stream=True, timeout=120) as resp:
+            with requests.get(zip_url, headers=headers, stream=True, timeout=120) as resp:
                 resp.raise_for_status()
                 with zip_path.open("wb") as f:
                     for chunk in resp.iter_content(chunk_size=131072):
@@ -441,9 +607,7 @@ def apply_update(
             subdirs = [p for p in extract_dir.iterdir() if p.is_dir()]
             src_root = subdirs[0] if subdirs else extract_dir
 
-            if status_cb:
-                status_cb("Kopíruji aktualizované soubory…")
-
+            _emit(70.0, "Kopíruji aktualizované soubory…")
             protected = {".venv", "venv", "config.json", "downloads", "output", ".git"}
             for item in src_root.iterdir():
                 if item.name in protected:
@@ -454,20 +618,7 @@ def apply_update(
                 else:
                     shutil.copy2(item, dest)
 
-        req_file = root / "requirements.txt"
-        if req_file.exists():
-            if status_cb:
-                status_cb("Aktualizuji závislosti…")
-            subprocess.run(
-                [sys.executable, "-m", "pip", "install", "-r", str(req_file)],
-                cwd=str(root),
-                capture_output=True,
-                timeout=180,
-                creationflags=get_subprocess_flags(),
-            )
-        if also_update_ytdlp:
-            update_yt_dlp_package(status_cb)
-
+        _emit(100.0, "Aktualizace dokončena!")
         return UpdateApplyResult(
             success=True,
             message="Aktualizace byla úspěšně nainstalována! Aplikace se restartuje.",
@@ -482,7 +633,7 @@ def apply_update(
 
 def relaunch_application() -> None:
     """Spawn a fresh instance of the application before exiting the current one."""
-    if getattr(sys, "frozen", False):
+    if is_frozen_exe():
         subprocess.Popen([sys.executable, *sys.argv[1:]])
     else:
         script = str(get_app_root() / "main.py")

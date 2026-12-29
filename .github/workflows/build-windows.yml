@@ -1,13 +1,17 @@
-name: Build Windows EXE
+name: Build & Release MultiTool.exe
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-windows-latest
+  cancel-in-progress: true
 
 jobs:
   build-windows:
@@ -26,18 +30,84 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Stamp build version metadata
+        shell: python
+        run: |
+          import datetime, json, os, pathlib, re, subprocess
+
+          sha = os.environ["GITHUB_SHA"]
+          short_sha = sha[:7]
+          built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+          msg = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True, encoding="utf-8").strip()
+
+          ver_file = pathlib.Path("version.py")
+          content = ver_file.read_text(encoding="utf-8")
+          m = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', content)
+          app_ver = m.group(1) if m else "1.0.0"
+
+          content = re.sub(r'BUILD_COMMIT\s*=\s*"[^"]*"', f'BUILD_COMMIT = "{sha}"', content)
+          content = re.sub(r'BUILD_SHORT_SHA\s*=\s*"[^"]*"', f'BUILD_SHORT_SHA = "{short_sha}"', content)
+          content = re.sub(r'BUILD_DATE\s*=\s*"[^"]*"', f'BUILD_DATE = "{built_at}"', content)
+          ver_file.write_text(content, encoding="utf-8")
+
+          pathlib.Path("dist").mkdir(exist_ok=True)
+          meta = {
+              "version": app_ver,
+              "commit_sha": sha,
+              "short_sha": short_sha,
+              "built_at": built_at,
+              "commit_message": msg,
+          }
+          pathlib.Path("dist/version.json").write_text(
+              json.dumps(meta, indent=2, ensure_ascii=False),
+              encoding="utf-8",
+          )
+
+          notes = (
+              f"Automatické sestavení **MultiTool.exe** (včetně vestavěného FFmpeg a všech knihoven).\n\n"
+              f"- **Verze:** v{app_ver}\n"
+              f"- **Commit:** `{sha}` (`{short_sha}`)\n"
+              f"- **Datum sestavení:** {built_at}\n"
+              f"- **Poslední změna:** {msg}\n"
+          )
+          pathlib.Path("dist/release_notes.md").write_text(notes, encoding="utf-8")
+
       - name: Build MultiTool.exe
         run: pyinstaller --clean --noconfirm build_exe.spec
 
-      - name: Upload artifact
+      - name: Verify MultiTool.exe was created
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist/MultiTool.exe")) { throw "dist/MultiTool.exe was not generated!" }
+          Get-Item "dist/MultiTool.exe" | Select-Object Name, Length
+
+      - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: MultiTool-Windows-EXE
-          path: dist/MultiTool.exe
+          path: |
+            dist/MultiTool.exe
+            dist/version.json
 
-      - name: Publish GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/MultiTool.exe
-          generate_release_notes: true
+      - name: Publish rolling 'latest' GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          # Move fixed 'latest' tag to the current commit
+          git tag -f latest ${{ github.sha }}
+          git push -f origin latest
+
+          # Delete previous 'latest' release if it exists so assets & metadata are cleanly replaced
+          gh release delete latest --yes 2>$null
+          if ($LASTEXITCODE -ne 0) { Write-Host "No previous 'latest' release to delete." }
+
+          gh release create latest `
+            "dist/MultiTool.exe" `
+            "dist/version.json" `
+            --title "MultiTool (Latest)" `
+            --notes-file "dist/release_notes.md" `
+            --latest

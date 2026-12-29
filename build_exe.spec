@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec file for building standalone Windows MultiTool.exe."""
+"""PyInstaller spec file for building standalone Windows MultiTool.exe (with bundled FFmpeg)."""
 
 from PyInstaller.utils.hooks import collect_all
 
@@ -11,9 +11,10 @@ hiddenimports = [
     "docx",
     "yt_dlp",
     "imageio_ffmpeg",
+    "certifi",
 ]
 
-for pkg in ("imageio_ffmpeg", "yt_dlp"):
+for pkg in ("imageio_ffmpeg", "yt_dlp", "certifi"):
     pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_bins
@@ -28,7 +29,14 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore"],
+    excludes=[
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.Qt3DCore",
+        "PySide6.QtQuick",
+        "PySide6.QtQml",
+        "tkinter",
+    ],
     noarchive=False,
 )
 

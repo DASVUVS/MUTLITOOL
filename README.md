@@ -23,23 +23,18 @@ Inteligentně rozpozná typ vloženého souboru (podporuje i drag & drop více s
 - Kompletní menu nastavení GIFu: ořez času (Od–Do), FPS (5–30), šířka, kvalita barev (256 / 128 / 64 barev), rychlost přehrávání (0.5×–2×), smyčka, **Reverse** a **Boomerang** efekt
 
 ### 4. 🔄 Tlačítko Update (aktualizace na 1 kliknutí)
-- Tlačítko **Update** je trvale v levém spodním menu a automaticky hlídá nové verze.
-- Stačí kliknout → aplikace stáhne nejnovější změny z GitHubu, nainstaluje případné nové knihovny, aktualizuje `yt-dlp` a sama se restartuje.
+- Tlačítko **Update** je trvale v levém spodním menu a po spuštění samo hlídá novou verzi v GitHub Releases (`latest`).
+- Stačí kliknout → `MultiTool.exe` samo stáhne novější `.exe`, pomocí dočasného skriptu přepíše původní soubor a automaticky se restartuje.
 
 ---
 
-## 🚀 Jak aplikaci spustit na Windows (doporučeno pro 1-klik Update)
+## 🚀 Jak aplikaci používat na Windows (bez Pythonu a bez Gitu)
 
-1. Nainstalujte [Python 3.10+](https://www.python.org/downloads/) *(při instalaci zaškrtněte **Add Python to PATH**)* a [Git](https://git-scm.com/download/win).
-2. Naklonujte repozitář:
-   ```cmd
-   git clone https://github.com/DASVUVS/MUTLITOOL.git
-   cd MUTLITOOL
-   ```
-3. Dvakrát klikněte na **`start.bat`**.
-   - Při prvním spuštění si aplikace automaticky vytvoří `.venv` a nainstaluje všechny potřebné balíčky (včetně vestavěného FFmpeg — nic dalšího nemusíte řešit!).
-   - Od příštího spuštění se aplikace otevře okamžitě.
-   - Kdykoli přidáme novou funkci, stačí v aplikaci kliknout na tlačítko **🔄 Update**.
+1. Otevřete sekci **Releases** v tomto repozitáři a stáhněte si **`MultiTool.exe`** z vydání **MultiTool (Latest)**.
+2. Dvakrát klikněte na **`MultiTool.exe`** — vše (včetně FFmpeg a všech knihoven) je už zabalené uvnitř.
+3. Kdykoli přidáme novou funkci do větve `main`, GitHub Actions automaticky sestaví nový `MultiTool.exe` a vy v aplikaci jen kliknete na **🔄 Update**.
 
-### Alternativa: Samostatný `.exe` soubor
-Repozitář obsahuje i GitHub Actions workflow (`.github/workflows/build-windows.yml`), které umí sestavit samostatný `MultiTool.exe` (spustitelné ručně v záložce **Actions** nebo automaticky při vytvoření tagu `v*`).
+> **Poznámka k soukromému repozitáři:** Pokud je repozitář na GitHubu nastavený jako **Private**, pro automatickou kontrolu aktualizací bez přihlášení ho přepněte na **Public**, nebo jednou vložte svůj GitHub Token v záložce **Nastavení**.
+
+### Pro vývojáře (spuštění ze zdrojového kódu)
+Pokud chcete aplikaci spouštět nebo upravovat přímo z Pythonu, stačí spustit `start.bat` (automaticky vytvoří `.venv` a nainstaluje `requirements.txt`).
