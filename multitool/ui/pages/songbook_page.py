@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import webbrowser
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote
 
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QCursor, QGuiApplication, QWheelEvent
@@ -110,6 +110,26 @@ class SongTextBrowser(QTextBrowser):
         super().wheelEvent(event)
 
 
+class SmoothTextEdit(QTextEdit):
+    """QTextEdit with guaranteed smooth mouse-wheel scrolling and always-visible scrollbar."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.verticalScrollBar().setSingleStep(28)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+        delta = event.angleDelta().y()
+        if delta != 0:
+            bar = self.verticalScrollBar()
+            step = int(-delta / 120 * 54)
+            bar.setValue(bar.value() + step)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+
 class SongEditorDialog(QDialog):
     """Dialog for adding a new song manually / from clipboard or editing an existing one."""
 
@@ -165,7 +185,7 @@ class SongEditorDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        self.content_edit = QTextEdit()
+        self.content_edit = SmoothTextEdit()
         self.content_edit.setStyleSheet(
             'font-family: "Cascadia Mono", "Consolas", "Courier New", monospace; font-size: 13px;'
         )
@@ -444,6 +464,11 @@ class SongBookPage(QWidget):
         self.btn_youtube.setToolTip("Otevřít odpovídající video písničky na YouTube")
         self.btn_youtube.clicked.connect(self._open_song_youtube)
 
+        self.btn_source_url = QPushButton("🌐 Zdroj")
+        self.btn_source_url.setToolTip("Otevřít původní webovou stránku písničky")
+        self.btn_source_url.clicked.connect(self._open_song_source)
+        self.btn_source_url.setVisible(False)
+
         self.btn_toggle_chords = QPushButton("🎸 Akordy")
         self.btn_toggle_chords.setToolTip("Zobrazit / skrýt horní pruh s diagramy akordů")
         self.btn_toggle_chords.clicked.connect(self._toggle_chord_strip)
@@ -465,6 +490,7 @@ class SongBookPage(QWidget):
 
         row_top.addWidget(self.btn_back)
         row_top.addWidget(self.btn_youtube)
+        row_top.addWidget(self.btn_source_url)
         row_top.addWidget(self.btn_toggle_chords)
         row_top.addStretch()
         row_top.addWidget(self.btn_edit)
@@ -473,7 +499,7 @@ class SongBookPage(QWidget):
         row_top.addWidget(self.btn_delete_song)
         ctrl_vbox.addLayout(row_top)
 
-        # Transposition + Notation + Font + Autoscroll row
+        # Transposition + Notation + Font row
         row_play = QHBoxLayout()
         row_play.setSpacing(6)
 
@@ -520,11 +546,11 @@ class SongBookPage(QWidget):
         row_play.addWidget(self.btn_font_plus)
         ctrl_vbox.addLayout(row_play)
 
-        # Autoscroller bar
+        # Autoposun bar
         row_auto = QHBoxLayout()
         row_auto.setSpacing(8)
 
-        self.btn_autoscroll = QPushButton("▶ Auto-scroll")
+        self.btn_autoscroll = QPushButton("▶ Autoposun")
         self.btn_autoscroll.setObjectName("PrimaryButton")
         self.btn_autoscroll.clicked.connect(self._toggle_autoscroll)
 
@@ -554,7 +580,7 @@ class SongBookPage(QWidget):
         self.lbl_speed_val.setObjectName("MutedLabel")
         self.lbl_speed_val.setFixedWidth(48)
 
-        self.btn_auto_settings = QPushButton("⚙️ Nastavení scrollu")
+        self.btn_auto_settings = QPushButton("⚙️ Nastavení posunu")
         self.btn_auto_settings.clicked.connect(self._toggle_autoscroll_settings)
 
         row_auto.addWidget(self.btn_autoscroll)
@@ -569,7 +595,7 @@ class SongBookPage(QWidget):
         row_auto.addWidget(self.btn_auto_settings)
         ctrl_vbox.addLayout(row_auto)
 
-        # Collapsible Autoscroll Settings panel
+        # Collapsible Autoposun Settings panel
         self.autoscroll_settings_box = QFrame()
         self.autoscroll_settings_box.setStyleSheet(
             "QFrame { background-color: #11151E; border: 1px solid #262E42; border-radius: 8px; }"
@@ -588,7 +614,7 @@ class SongBookPage(QWidget):
         self.delay_combo.addItem("10 sekund", 10)
         self.delay_combo.setCurrentIndex(1)  # 3s default
 
-        self.chk_pause_on_wheel = QCheckBox("Pauza při ručním scrollu")
+        self.chk_pause_on_wheel = QCheckBox("Pauza při ručním posunu")
         self.chk_pause_on_wheel.setChecked(True)
 
         self.chk_stop_at_end = QCheckBox("Zastavit na konci")
@@ -942,7 +968,8 @@ class SongBookPage(QWidget):
         if url.isEmpty() or url.scheme() != "chord":
             self._chord_popup.hide()
             return
-        chord_name = url.path().strip()
+        # Use raw path + unquote so URL-encoded '#' (%23) in G#, G#mi, F#m7 is preserved!
+        chord_name = unquote(url.path(QUrl.ComponentFormattingOption.FullyEncoded)).strip()
         if chord_name:
             self._chord_popup.show_chord(chord_name, self._notation, QCursor.pos())
 
@@ -951,6 +978,10 @@ class SongBookPage(QWidget):
             return
         q = f"{self._current_song.artist} {self._current_song.title}".strip()
         webbrowser.open(f"https://www.youtube.com/results?search_query={quote_plus(q)}")
+
+    def _open_song_source(self) -> None:
+        if self._current_song and self._current_song.source_url:
+            webbrowser.open(self._current_song.source_url)
 
     def _toggle_autoscroll_settings(self) -> None:
         self.autoscroll_settings_box.setVisible(not self.autoscroll_settings_box.isVisible())
@@ -994,7 +1025,7 @@ class SongBookPage(QWidget):
         self._autoscroll_timer.stop()
         self._autoscroll_active = False
         self._countdown_remaining = 0
-        self.btn_autoscroll.setText("▶ Auto-scroll")
+        self.btn_autoscroll.setText("▶ Autoposun")
 
     def _on_manual_scroll(self) -> None:
         self._chord_popup.hide()
@@ -1026,6 +1057,11 @@ class SongBookPage(QWidget):
             return
         # Preserve vertical scroll position when transposing or resizing font
         saved_scroll = self.song_viewer.verticalScrollBar().value()
+
+        has_source_url = bool(song.source_url and song.source_url.startswith(("http://", "https://")))
+        self.btn_source_url.setVisible(has_source_url)
+        if has_source_url:
+            self.btn_source_url.setToolTip(f"Otevřít zdrojovou stránku ({song.source or song.source_url})")
 
         offset = song.transpose_offset
         sign = f"+{offset}" if offset > 0 else str(offset)

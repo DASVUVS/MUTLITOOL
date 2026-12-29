@@ -5,6 +5,7 @@ from __future__ import annotations
 import html as html_lib
 import re
 from collections import Counter
+from urllib.parse import quote
 
 # Chromatic scales (0 = C .. 11 = B/H)
 _SHARP_INTL = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -385,8 +386,14 @@ def render_chordpro_to_html(
             blocks.append("<div style='height: 10px;'></div>")
             continue
 
-        # Section header like [Refrén] or [Chorus]
-        if stripped.startswith("[") and stripped.endswith("]") and is_section_marker(stripped[1:-1]):
+        # Section header like [Refrén] or [Chorus] (must NOT contain inner brackets like [B]text[F#])
+        if (
+            stripped.startswith("[")
+            and stripped.endswith("]")
+            and "[" not in stripped[1:-1]
+            and "]" not in stripped[1:-1]
+            and is_section_marker(stripped[1:-1])
+        ):
             label = html_lib.escape(stripped[1:-1])
             blocks.append(
                 f"<div style='margin-top: 12px; margin-bottom: 4px; color: #A5B4FC; "
@@ -397,7 +404,7 @@ def render_chordpro_to_html(
         if CHORDPRO_BRACKET_RE.search(line):
             c_line, l_line = _split_chordpro_line(line)
             if c_line:
-                # Wrap each chord token in a hoverable chord: link while preserving exact monospace spacing
+                # Wrap each chord token in a hoverable chord: link (URL-encoded so '#' in G#/F# isn't a fragment!)
                 parts: list[str] = []
                 last = 0
                 for m in re.finditer(r"\S+", c_line):
@@ -405,8 +412,9 @@ def render_chordpro_to_html(
                         parts.append("&nbsp;" * (m.start() - last))
                     tok = m.group(0)
                     esc_tok = html_lib.escape(tok)
+                    encoded_tok = quote(tok, safe="")
                     parts.append(
-                        f"<a href='chord:{esc_tok}' "
+                        f"<a href='chord:{encoded_tok}' "
                         f"style='color: #38BDF8; text-decoration: none; font-weight: 700;'>{esc_tok}</a>"
                     )
                     last = m.end()

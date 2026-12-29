@@ -115,3 +115,18 @@ def test_guitar_chord_diagrams_and_hover_links() -> None:
     html_doc = render_chordpro_to_html(cp, transpose_offset=0, notation="cz")
     assert "href='chord:C'" in html_doc
     assert "href='chord:Ami'" in html_doc
+
+    # Regression 1: line starting AND ending with chord brackets must NOT render as a section header (▸)
+    tricky = "[B]I'm already w[G#m]ay too deep[F#]"
+    tricky_html = render_chordpro_to_html(tricky, transpose_offset=0, notation="cz")
+    assert "▸" not in tricky_html
+    assert "I&#x27;m" in tricky_html or "I'm" in tricky_html
+
+    # Regression 2: sharp chords (G#mi, F#) are URL-encoded so QUrl doesn't strip '#' as fragment
+    assert "href='chord:G%23mi'" in tricky_html
+    assert "href='chord:F%23'" in tricky_html
+    from urllib.parse import unquote
+    from PySide6.QtCore import QUrl
+
+    u = QUrl("chord:G%23mi")
+    assert unquote(u.path(QUrl.ComponentFormattingOption.FullyEncoded)) == "G#mi"
