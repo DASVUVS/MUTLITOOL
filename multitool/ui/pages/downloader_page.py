@@ -1,0 +1,404 @@
+"""Video & Audio downloader page for YouTube, Twitter/X, Instagram, and TikTok."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import requests
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from multitool.config import AppConfig
+from multitool.core.downloader import (
+    AUDIO_BITRATES,
+    AUDIO_FORMATS,
+    VIDEO_FORMATS,
+    VIDEO_QUALITIES,
+    DownloadRequest,
+    RemoteMediaInfo,
+    detect_platform,
+    download_media,
+    fetch_media_info,
+)
+from multitool.ui.widgets import Card, SimpleWorkerThread, WorkerThread
+from multitool.utils.file_utils import format_duration, open_in_file_explorer
+
+
+def _fetch_info_and_thumb(url: str, cookies_browser: str) -> tuple[RemoteMediaInfo, bytes | None]:
+    info = fetch_media_info(url, cookies_browser=cookies_browser)
+    thumb_bytes: bytes | None = None
+    if info.thumbnail_url:
+        try:
+            r = requests.get(info.thumbnail_url, timeout=10)
+            if r.status_code == 200:
+                thumb_bytes = r.content
+        except Exception:
+            pass
+    return info, thumb_bytes
+
+
+class DownloaderPage(QWidget):
+    """Social media video and audio downloader page."""
+
+    def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.config = config
+        self._info_worker: SimpleWorkerThread | None = None
+        self._dl_worker: WorkerThread | None = None
+        self._current_info: RemoteMediaInfo | None = None
+        self._last_output: Path | None = None
+        self._setup_ui()
+
+    def _setup_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(28, 24, 28, 24)
+        root.setSpacing(16)
+
+        title = QLabel("Stahování videí a audia")
+        title.setObjectName("PageTitle")
+        subtitle = QLabel("Stahujte z YouTube, Twitteru (X), Instagramu i TikToku do libovolného formátu a kvality.")
+        subtitle.setObjectName("PageSubtitle")
+        root.addWidget(title)
+        root.addWidget(subtitle)
+
+        # URL input card
+        url_card = Card()
+        url_layout = QVBoxLayout(url_card)
+        url_layout.setContentsMargins(16, 14, 16, 14)
+        url_layout.setSpacing(10)
+
+        url_row = QHBoxLayout()
+        url_row.setSpacing(8)
+        self.url_input = QLineEdit()
+        self.url_input.setPlaceholderText("Vložte odkaz z YouTube, Twitter/X, Instagramu nebo TikToku…")
+        self.url_input.textChanged.connect(self._on_url_changed)
+        self.url_input.returnPressed.connect(self._fetch_preview)
+
+        self.btn_paste = QPushButton("📋 Vložit")
+        self.btn_paste.clicked.connect(self._paste_clipboard)
+
+        self.btn_inspect = QPushButton("🔍 Načíst náhled")
+        self.btn_inspect.clicked.connect(self._fetch_preview)
+
+        url_row.addWidget(self.url_input, 1)
+        url_row.addWidget(self.btn_paste)
+        url_row.addWidget(self.btn_inspect)
+        url_layout.addLayout(url_row)
+
+        # Preview strip (hidden until inspected)
+        self.preview_frame = QWidget()
+        self.preview_frame.setVisible(False)
+        prev_layout = QHBoxLayout(self.preview_frame)
+        prev_layout.setContentsMargins(0, 6, 0, 0)
+        prev_layout.setSpacing(14)
+
+        self.thumb_label = QLabel()
+        self.thumb_label.setFixedSize(160, 90)
+        self.thumb_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.thumb_label.setStyleSheet("background-color: #11151E; border-radius: 8px; border: 1px solid #262E42;")
+
+        meta_col = QVBoxLayout()
+        meta_col.setSpacing(4)
+        badge_row = QHBoxLayout()
+        self.platform_badge = QLabel("YouTube")
+        self.platform_badge.setObjectName("PlatformBadge")
+        self.duration_label = QLabel("")
+        self.duration_label.setObjectName("MutedLabel")
+        badge_row.addWidget(self.platform_badge)
+        badge_row.addWidget(self.duration_label)
+        badge_row.addStretch()
+
+        self.video_title_lbl = QLabel("")
+        self.video_title_lbl.setWordWrap(True)
+        self.video_title_lbl.setStyleSheet("font-size: 14px; font-weight: 600; color: #F8FAFC; background: transparent;")
+
+        self.uploader_lbl = QLabel("")
+        self.uploader_lbl.setObjectName("MutedLabel")
+
+        meta_col.addLayout(badge_row)
+        meta_col.addWidget(self.video_title_lbl)
+        meta_col.addWidget(self.uploader_lbl)
+        meta_col.addStretch()
+
+        prev_layout.addWidget(self.thumb_label)
+        prev_layout.addLayout(meta_col, 1)
+        url_layout.addWidget(self.preview_frame)
+        root.addWidget(url_card)
+
+        # Download options card
+        opts_card = Card()
+        grid = QGridLayout(opts_card)
+        grid.setContentsMargins(16, 16, 16, 16)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(12)
+
+        # Mode
+        lbl_mode = QLabel("Režim stažení:")
+        lbl_mode.setObjectName("SectionLabel")
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("🎬 Video + Zvuk", "video")
+        self.mode_combo.addItem("🎵 Pouze Audio (hudba / zvuk)", "audio")
+        self.mode_combo.addItem("🔇 Pouze Video (bez zvuku)", "video_only")
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+
+        # Target format
+        lbl_fmt = QLabel("Výstupní formát:")
+        lbl_fmt.setObjectName("SectionLabel")
+        self.format_combo = QComboBox()
+
+        # Quality
+        self.lbl_quality = QLabel("Kvalita videa:")
+        self.lbl_quality.setObjectName("SectionLabel")
+        self.quality_combo = QComboBox()
+
+        # Custom filename (optional)
+        lbl_name = QLabel("Vlastní název (volitelné):")
+        lbl_name.setObjectName("MutedLabel")
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("Ponechte prázdné pro původní název videa")
+
+        self.playlist_check = QCheckBox("Stáhnout celý playlist / více médií v příspěvku (pokud odkaz obsahuje více položek)")
+
+        grid.addWidget(lbl_mode, 0, 0)
+        grid.addWidget(self.mode_combo, 0, 1)
+        grid.addWidget(lbl_fmt, 0, 2)
+        grid.addWidget(self.format_combo, 0, 3)
+        grid.addWidget(self.lbl_quality, 1, 0)
+        grid.addWidget(self.quality_combo, 1, 1)
+        grid.addWidget(lbl_name, 1, 2)
+        grid.addWidget(self.name_input, 1, 3)
+        grid.addWidget(self.playlist_check, 2, 0, 1, 4)
+
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        root.addWidget(opts_card)
+
+        # Action & progress card
+        act_card = Card()
+        act_layout = QVBoxLayout(act_card)
+        act_layout.setContentsMargins(16, 14, 16, 14)
+        act_layout.setSpacing(10)
+
+        self.status_label = QLabel("Vložte odkaz a vyberte požadovaný formát a kvalitu.")
+        self.status_label.setObjectName("MutedLabel")
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+
+        btn_row = QHBoxLayout()
+        self.btn_download = QPushButton("⬇️ Stáhnout")
+        self.btn_download.setObjectName("PrimaryButton")
+        self.btn_download.clicked.connect(self._start_download)
+
+        self.btn_cancel = QPushButton("Zrušit")
+        self.btn_cancel.setObjectName("DangerButton")
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.clicked.connect(self._cancel_download)
+
+        self.btn_open_out = QPushButton("📁 Otevřít soubor")
+        self.btn_open_out.setVisible(False)
+        self.btn_open_out.clicked.connect(self._open_last_output)
+
+        btn_row.addWidget(self.btn_download)
+        btn_row.addWidget(self.btn_cancel)
+        btn_row.addStretch()
+        btn_row.addWidget(self.btn_open_out)
+
+        act_layout.addWidget(self.status_label)
+        act_layout.addWidget(self.progress_bar)
+        act_layout.addLayout(btn_row)
+        root.addWidget(act_card)
+        root.addStretch()
+
+        self._on_mode_changed()
+
+    def _paste_clipboard(self) -> None:
+        clip = QGuiApplication.clipboard()
+        if clip:
+            text = clip.text().strip()
+            if text:
+                self.url_input.setText(text)
+
+    def _on_url_changed(self, text: str) -> None:
+        cleaned = text.strip()
+        if cleaned.startswith(("http://", "https://")):
+            self.platform_badge.setText(detect_platform(cleaned))
+
+    def _on_mode_changed(self) -> None:
+        mode = str(self.mode_combo.currentData() or "video")
+        self.format_combo.clear()
+        self.quality_combo.clear()
+
+        if mode == "audio":
+            for fmt in AUDIO_FORMATS:
+                self.format_combo.addItem(fmt.upper(), fmt)
+            self.lbl_quality.setText("Audio kvalita:")
+            for val, label in AUDIO_BITRATES:
+                self.quality_combo.addItem(label, val)
+            self.quality_combo.setCurrentIndex(2)  # 192 kbps
+        else:
+            for fmt in VIDEO_FORMATS:
+                self.format_combo.addItem(fmt.upper(), fmt)
+            self.lbl_quality.setText("Kvalita videa:")
+            self._populate_video_qualities()
+
+    def _populate_video_qualities(self) -> None:
+        self.quality_combo.clear()
+        if self._current_info and self._current_info.available_heights:
+            self.quality_combo.addItem("Nejlepší dostupná", "best")
+            for h in self._current_info.available_heights:
+                tag = " (4K)" if h >= 2160 else " (2K)" if h >= 1440 else " (Full HD)" if h == 1080 else " (HD)" if h == 720 else ""
+                self.quality_combo.addItem(f"{h}p{tag}", str(h))
+        else:
+            for val, label in VIDEO_QUALITIES:
+                self.quality_combo.addItem(label, val)
+
+    def _fetch_preview(self) -> None:
+        url = self.url_input.text().strip()
+        if not url:
+            QMessageBox.information(self, "Chybí odkaz", "Vložte prosím nejprve odkaz na video.")
+            return
+
+        self.btn_inspect.setEnabled(False)
+        self.status_label.setText(f"Načítám informace z {detect_platform(url)}…")
+
+        self._info_worker = SimpleWorkerThread(
+            _fetch_info_and_thumb,
+            url,
+            self.config.cookies_browser,
+            parent=self,
+        )
+        self._info_worker.finished_ok.connect(self._on_info_loaded)
+        self._info_worker.failed.connect(self._on_info_failed)
+        self._info_worker.start()
+
+    def _on_info_loaded(self, payload: tuple[RemoteMediaInfo, bytes | None]) -> None:
+        info, thumb_bytes = payload
+        self._current_info = info
+        self.btn_inspect.setEnabled(True)
+        self.preview_frame.setVisible(True)
+
+        self.platform_badge.setText(info.platform)
+        dur = format_duration(info.duration)
+        extras = [f"Délka: {dur}"] if info.duration else []
+        if info.available_heights:
+            extras.append(f"Max {max(info.available_heights)}p")
+        if info.is_playlist and info.entry_count > 1:
+            extras.append(f"{info.entry_count} položek")
+        self.duration_label.setText(" • ".join(extras))
+        self.video_title_lbl.setText(info.title)
+        self.uploader_lbl.setText(f"Autor: {info.uploader}" if info.uploader else "")
+
+        if thumb_bytes:
+            pix = QPixmap()
+            if pix.loadFromData(thumb_bytes):
+                scaled = pix.scaled(
+                    self.thumb_label.size(),
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self.thumb_label.setPixmap(scaled)
+        else:
+            self.thumb_label.setText("🎬")
+
+        if str(self.mode_combo.currentData()) != "audio":
+            self._populate_video_qualities()
+        self.status_label.setText("Náhled načten. Vyberte formát a klikněte na Stáhnout.")
+
+    def _on_info_failed(self, err: str) -> None:
+        self.btn_inspect.setEnabled(True)
+        self.status_label.setText("❌ Nepodařilo se načíst náhled.")
+        QMessageBox.warning(
+            self,
+            "Chyba při načítání odkazu",
+            f"Nepodařilo se načíst informace:\n{err}\n\n"
+            "Tip: Pro soukromý nebo věkově omezený obsah (např. Instagram / X) "
+            "můžete v Nastavení zapnout použití cookies z prohlížeče.",
+        )
+
+    def _start_download(self) -> None:
+        url = self.url_input.text().strip()
+        if not url:
+            QMessageBox.information(self, "Chybí odkaz", "Vložte prosím odkaz ke stažení.")
+            return
+
+        mode = str(self.mode_combo.currentData() or "video")
+        fmt = str(self.format_combo.currentData() or ("mp3" if mode == "audio" else "mp4"))
+        qual = str(self.quality_combo.currentData() or ("192" if mode == "audio" else "best"))
+
+        req = DownloadRequest(
+            url=url,
+            output_dir=self.config.output_path,
+            mode=mode,
+            target_format=fmt,
+            quality="best" if mode == "audio" else qual,
+            audio_bitrate=qual if mode == "audio" else "192",
+            cookies_browser=self.config.cookies_browser,
+            custom_ffmpeg_path=self.config.custom_ffmpeg_path,
+            filename_override=self.name_input.text().strip(),
+            allow_playlist=self.playlist_check.isChecked(),
+        )
+
+        self.btn_download.setEnabled(False)
+        self.btn_inspect.setEnabled(False)
+        self.btn_cancel.setVisible(True)
+        self.btn_open_out.setVisible(False)
+        self.progress_bar.setValue(0)
+        self.status_label.setText("Připravuji stahování…")
+
+        self._dl_worker = WorkerThread(download_media, req, parent=self)
+        self._dl_worker.progress.connect(self._on_progress)
+        self._dl_worker.finished_ok.connect(self._on_finished)
+        self._dl_worker.failed.connect(self._on_failed)
+        self._dl_worker.start()
+
+    def _cancel_download(self) -> None:
+        if self._dl_worker and self._dl_worker.isRunning():
+            self._dl_worker.cancel()
+            self.status_label.setText("Ruším stahování…")
+
+    def _on_progress(self, pct: float, msg: str) -> None:
+        self.progress_bar.setValue(int(max(0, min(100, pct))))
+        self.status_label.setText(msg)
+
+    def _on_finished(self, files: list[Path]) -> None:
+        self.btn_download.setEnabled(True)
+        self.btn_inspect.setEnabled(True)
+        self.btn_cancel.setVisible(False)
+        self.progress_bar.setValue(100)
+        self._last_output = files[0] if files else self.config.output_path
+        self.btn_open_out.setVisible(True)
+
+        if len(files) == 1:
+            self.status_label.setText(f"✅ Staženo: {files[0].name}")
+        elif files:
+            self.status_label.setText(f"✅ Staženo {len(files)} souborů!")
+        else:
+            self.status_label.setText("✅ Stažení dokončeno! Soubor najdete ve výstupní složce.")
+
+        if self.config.open_folder_after_done and self._last_output:
+            open_in_file_explorer(self._last_output)
+
+    def _on_failed(self, err: str) -> None:
+        self.btn_download.setEnabled(True)
+        self.btn_inspect.setEnabled(True)
+        self.btn_cancel.setVisible(False)
+        self.status_label.setText(f"❌ Chyba: {err.splitlines()[0]}")
+        QMessageBox.critical(self, "Chyba stahování", err)
+
+    def _open_last_output(self) -> None:
+        open_in_file_explorer(self._last_output or self.config.output_path)
