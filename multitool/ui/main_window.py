@@ -36,6 +36,7 @@ from multitool.ui.pages.downloader_page import DownloaderPage
 from multitool.ui.pages.gif_page import GifPage
 from multitool.ui.pages.library_page import LibraryPage
 from multitool.ui.pages.settings_page import SettingsPage
+from multitool.ui.pages.songbook_page import SongBookPage
 from multitool.ui.widgets import SimpleWorkerThread
 from multitool.utils.file_utils import get_asset_path, open_folder
 from version import APP_NAME, APP_VERSION
@@ -220,7 +221,8 @@ MENU_ITEMS: list[tuple[str, str, str, int]] = [
     ("downloader", "⬇️", "Stahování videí", 1),
     ("gif", "🎞️", "GIF Studio", 2),
     ("library", "🗂️", "Knihovna", 3),
-    ("settings", "⚙️", "Nastavení", 4),
+    ("songbook", "🎸", "Zpěvník", 4),
+    ("settings", "⚙️", "Nastavení", 5),
 ]
 
 SIDEBAR_EXPANDED_WIDTH = 248
@@ -445,6 +447,7 @@ class MainWindow(QMainWindow):
         self.downloader_page = DownloaderPage(self.config)
         self.gif_page = GifPage(self.config)
         self.library_page = LibraryPage(self.config)
+        self.songbook_page = SongBookPage(self.config)
         self.settings_page = SettingsPage(self.config)
         self.settings_page.request_update_check.connect(self.open_update_dialog)
 
@@ -452,6 +455,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.downloader_page)
         self.stack.addWidget(self.gif_page)
         self.stack.addWidget(self.library_page)
+        self.stack.addWidget(self.songbook_page)
         self.stack.addWidget(self.settings_page)
 
         root.addWidget(self.sidebar)
@@ -514,6 +518,8 @@ class MainWindow(QMainWindow):
             btn.style().polish(btn)
         if index == 3:
             self.library_page.refresh()
+        elif index == 4:
+            self.songbook_page.refresh_library()
 
     def _background_update_check(self) -> None:
         self._bg_update_worker = SimpleWorkerThread(check_for_updates, self.config.github_token, parent=self)

@@ -1,0 +1,87 @@
+"""Unit tests for SongBook chords, transposition, SQLite DB, and scraper helpers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from multitool.core.songbook_chords import (
+    auto_convert_to_chordpro,
+    estimate_key,
+    render_chordpro_to_html,
+    render_chordpro_to_plain,
+    transpose_chord,
+    transpose_chordpro,
+)
+from multitool.core.songbook_db import SongBookDB
+
+
+def test_transposition_all_12_semitones_and_slash_chords() -> None:
+    # Slash chord G/H +2 semitones -> A/C#
+    assert transpose_chord("G/H", 2, target_notation="cz") == "A/C#"
+    assert transpose_chord("G/H", 2, target_notation="intl") == "A/C#"
+
+    # Czech vs International notation conversion
+    assert transpose_chord("Ami7", 0, target_notation="intl") == "Am7"
+    assert transpose_chord("Am7", 0, target_notation="cz") == "Ami7"
+    assert transpose_chord("Bm", 0, target_notation="cz", source_is_czech=False) == "Hmi"
+    assert transpose_chord("Hmi", 0, target_notation="intl", source_is_czech=True) == "Bm"
+
+    # Full octave wrap-around returns identical chord
+    assert transpose_chord("F#m7", 12, target_notation="intl") == "F#m7"
+    assert transpose_chord("Dmaj7", -12, target_notation="cz") == "Dmaj7"
+
+    # ChordPro transposition preserves section headers
+    cp = "[Refrén]\n[C]Když se [Ami]ráno [G/H]probudím"
+    t = transpose_chordpro(cp, 2, target_notation="cz")
+    assert "[Refrén]" in t
+    assert "[D]Když se [Hmi]ráno [A/C#]probudím" in t
+
+
+def test_auto_detect_chords_above_lyrics_and_ug_tags() -> None:
+    raw = (
+        "C        Ami       F       G\n"
+        "Když se ráno probudím a venku svítí\n"
+    )
+    cp = auto_convert_to_chordpro(raw)
+    assert "[C]" in cp and "[Ami]" in cp and "[F]" in cp and "[G]" in cp
+    assert estimate_key(cp, "cz") == "C"
+
+    ug_raw = "[Intro]\n[ch]F#m7[/ch]   [ch]A[/ch]   [ch]Esus4[/ch]\nToday is gonna be the day"
+    ug_cp = auto_convert_to_chordpro(ug_raw)
+    assert "[Intro]" in ug_cp
+    assert "[F#m7]" in ug_cp and "[Esus4]" in ug_cp
+
+    html_out = render_chordpro_to_html(cp, transpose_offset=2, notation="cz", font_size=15)
+    assert "#38BDF8" in html_out
+    plain_out = render_chordpro_to_plain(cp, transpose_offset=2, notation="cz")
+    assert "D" in plain_out and "Hmi" in plain_out
+
+
+def test_songbook_sqlite_db_crud_and_import(tmp_path: Path) -> None:
+    db = SongBookDB(tmp_path / "songbook.db")
+    song = db.add_song(
+        title="Pohoda",
+        artist="Kabát",
+        content="[E]Když se [A]ráno [H]vzbudím",
+        source="velkyzpevnik.cz",
+    )
+    assert song.id is not None
+    assert song.key == "E"
+
+    db.update_transpose(song.id, 3)
+    loaded = db.get_song(song.id)
+    assert loaded is not None and loaded.transpose_offset == 3
+
+    # Import .cho file with ChordPro directives
+    cho_file = tmp_path / "wonderwall.cho"
+    cho_file.write_text(
+        "{title: Wonderwall}\n{artist: Oasis}\n[F#m7]Today is [A]gonna be the day\n",
+        encoding="utf-8",
+    )
+    imported = db.import_text_file(cho_file)
+    assert imported.title == "Wonderwall"
+    assert imported.artist == "Oasis"
+    assert len(db.list_songs()) == 2
+
+    db.delete_song(song.id)
+    assert len(db.list_songs()) == 1

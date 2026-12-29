@@ -5,7 +5,7 @@ are automatically populated with the exact git commit & UTC timestamp.
 """
 
 APP_NAME = "MultiTool"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 BUILD_COMMIT = "dev"
 BUILD_SHORT_SHA = "dev"
 BUILD_DATE = ""
@@ -13,7 +13,7 @@ BUILD_DATE = ""
 # Minimum MultiTool.exe engine version required by this Python code.
 # Bump this (and EXE_ENGINE_VERSION in main.py) ONLY when adding new binary
 # dependencies to requirements.txt or changing main.py / build_exe.spec.
-MIN_EXE_ENGINE_VERSION = 1
+MIN_EXE_ENGINE_VERSION = 2
 
 GITHUB_OWNER = "DASVUVS"
 GITHUB_REPO = "MUTLITOOL"

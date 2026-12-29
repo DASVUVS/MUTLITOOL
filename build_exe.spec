@@ -14,6 +14,7 @@ hiddenimports = [
     "yt_dlp",
     "imageio_ffmpeg",
     "certifi",
+    "bs4",
     "win32com",
     "win32com.client",
     "pythoncom",

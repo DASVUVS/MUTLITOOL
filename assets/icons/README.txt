@@ -7,6 +7,7 @@ aplikace je automaticky použije místo výchozích emoji:
 - downloader.png  -> Stahování videí
 - gif.png         -> GIF Studio
 - library.png     -> Knihovna
+- songbook.png    -> Zpěvník
 - settings.png    -> Nastavení
 - output.png      -> Otevřít výstupy
 - update.png      -> Aktualizace

@@ -381,6 +381,7 @@ class LibraryCard(QFrame):
     """Rounded thumbnail card representing one output file in Grid view."""
 
     clicked = Signal(object)            # LibraryEntry
+    delete_requested = Signal(object)   # LibraryEntry
     context_requested = Signal(object, QPoint)
     hover_entered = Signal(object, object)  # (LibraryEntry, LibraryCard)
     hover_left = Signal()
@@ -431,6 +432,25 @@ class LibraryCard(QFrame):
         layout.addWidget(self.name_lbl)
         layout.addLayout(info_row)
 
+        # Floating red trash-can icon in top-right corner (shown only on hover)
+        self.btn_delete = QPushButton("🗑️", self)
+        self.btn_delete.setFixedSize(28, 28)
+        self.btn_delete.move(self.width() - 36, 10)
+        self.btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_delete.setToolTip("Smazat soubor")
+        self.btn_delete.setStyleSheet(
+            "QPushButton { background-color: rgba(220, 38, 38, 225); color: #FFFFFF; "
+            "border: 1px solid #F87171; border-radius: 7px; padding: 0px; font-size: 13px; }"
+            "QPushButton:hover { background-color: #EF4444; }"
+        )
+        self.btn_delete.setVisible(False)
+        self.btn_delete.raise_()
+        self.btn_delete.clicked.connect(self._on_delete_clicked)
+
+    def _on_delete_clicked(self) -> None:
+        self.hover_left.emit()
+        self.delete_requested.emit(self.entry)
+
     def set_thumbnail(self, img: QImage) -> None:
         pix = QPixmap.fromImage(img)
         if pix.isNull():
@@ -453,10 +473,13 @@ class LibraryCard(QFrame):
         return self._pixmap
 
     def enterEvent(self, event: QEvent) -> None:  # noqa: N802
+        self.btn_delete.setVisible(True)
+        self.btn_delete.raise_()
         self.hover_entered.emit(self.entry, self)
         super().enterEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:  # noqa: N802
+        self.btn_delete.setVisible(False)
         self.hover_left.emit()
         super().leaveEvent(event)
 
@@ -697,6 +720,7 @@ class LibraryPage(QWidget):
             for idx, entry in enumerate(self._visible_entries):
                 card = LibraryCard(entry)
                 card.clicked.connect(self._open_entry)
+                card.delete_requested.connect(self._confirm_delete_entry)
                 card.context_requested.connect(self._show_context_menu)
                 card.hover_entered.connect(self._on_card_hover_enter)
                 card.hover_left.connect(self._cancel_hover_preview)
@@ -790,18 +814,22 @@ class LibraryPage(QWidget):
         elif chosen == act_reveal:
             open_in_file_explorer(entry.path)
         elif chosen == act_delete:
-            confirm = QMessageBox.question(
-                self,
-                "Smazat soubor",
-                f"Opravdu chcete trvale smazat soubor:\n{entry.name}?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if confirm == QMessageBox.StandardButton.Yes:
-                try:
-                    entry.path.unlink(missing_ok=True)
-                    self.refresh()
-                except OSError as exc:
-                    QMessageBox.warning(self, "Chyba mazání", str(exc))
+            self._confirm_delete_entry(entry)
+
+    def _confirm_delete_entry(self, entry: LibraryEntry) -> None:
+        self._cancel_hover_preview()
+        confirm = QMessageBox.question(
+            self,
+            "Smazat soubor",
+            f"Opravdu chcete trvale smazat soubor:\n{entry.name}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if confirm == QMessageBox.StandardButton.Yes:
+            try:
+                entry.path.unlink(missing_ok=True)
+                self.refresh()
+            except OSError as exc:
+                QMessageBox.warning(self, "Chyba mazání", str(exc))
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
