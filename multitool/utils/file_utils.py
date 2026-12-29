@@ -11,6 +11,20 @@ from pathlib import Path
 _INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
+def get_asset_path(filename: str) -> Path:
+    """Resolve a bundled asset path in both PyInstaller (.exe) and source modes."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidate = Path(meipass) / "assets" / filename
+        if candidate.exists():
+            return candidate
+    if getattr(sys, "frozen", False):
+        candidate = Path(sys.executable).resolve().parent / "assets" / filename
+        if candidate.exists():
+            return candidate
+    return Path(__file__).resolve().parents[2] / "assets" / filename
+
+
 def sanitize_filename(name: str, fallback: str = "output") -> str:
     """Make a filename safe for Windows, macOS, and Linux filesystems."""
     cleaned = _INVALID_FILENAME_RE.sub("_", name).strip(" .")

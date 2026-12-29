@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -33,7 +34,7 @@ from multitool.ui.pages.gif_page import GifPage
 from multitool.ui.pages.library_page import LibraryPage
 from multitool.ui.pages.settings_page import SettingsPage
 from multitool.ui.widgets import SimpleWorkerThread
-from multitool.utils.file_utils import open_folder
+from multitool.utils.file_utils import get_asset_path, open_folder
 from version import APP_NAME, APP_VERSION
 
 
@@ -220,12 +221,23 @@ class MainWindow(QMainWindow):
         self._cached_update_check: UpdateCheckResult | None = None
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self._apply_window_icon()
         self.resize(1080, 740)
         self.setMinimumSize(900, 620)
         self._setup_ui()
 
         if check_updates_on_start and self.config.auto_check_updates:
             QTimer.singleShot(1200, self._background_update_check)
+
+    def _apply_window_icon(self) -> None:
+        ico = get_asset_path("icon.ico")
+        png = get_asset_path("icon.png")
+        for candidate in (ico, png):
+            if candidate.is_file():
+                icon = QIcon(str(candidate))
+                if not icon.isNull():
+                    self.setWindowIcon(icon)
+                    return
 
     def _setup_ui(self) -> None:
         central = QWidget()
@@ -236,17 +248,36 @@ class MainWindow(QMainWindow):
         # --- Sidebar ---
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(230)
+        sidebar.setFixedWidth(236)
         sb_layout = QVBoxLayout(sidebar)
         sb_layout.setContentsMargins(14, 20, 14, 16)
         sb_layout.setSpacing(6)
 
         brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(6, 0, 6, 10)
-        brand_lbl = QLabel(f"🛠️ {APP_NAME}")
+        brand_row.setContentsMargins(4, 0, 4, 12)
+        brand_row.setSpacing(9)
+
+        self.brand_icon_lbl = QLabel()
+        self.brand_icon_lbl.setFixedSize(30, 30)
+        self.brand_icon_lbl.setStyleSheet("background: transparent;")
+        png_path = get_asset_path("icon.png")
+        if png_path.is_file():
+            pix = QPixmap(str(png_path))
+            if not pix.isNull():
+                self.brand_icon_lbl.setPixmap(
+                    pix.scaled(
+                        30,
+                        30,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+
+        brand_lbl = QLabel(APP_NAME)
         brand_lbl.setObjectName("BrandTitle")
         version_badge = QLabel(f"v{APP_VERSION}")
         version_badge.setObjectName("VersionBadge")
+        brand_row.addWidget(self.brand_icon_lbl)
         brand_row.addWidget(brand_lbl)
         brand_row.addStretch()
         brand_row.addWidget(version_badge)

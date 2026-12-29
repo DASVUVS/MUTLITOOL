@@ -3,7 +3,9 @@
 
 from PyInstaller.utils.hooks import collect_all
 
-datas = []
+datas = [
+    ("assets", "assets"),
+]
 binaries = []
 hiddenimports = [
     "pymupdf",
@@ -53,6 +55,7 @@ exe = EXE(
     a.datas,
     [],
     name="MultiTool",
+    icon="assets/icon.ico",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -72,6 +72,22 @@ jobs:
           )
           pathlib.Path("dist/release_notes.md").write_text(notes, encoding="utf-8")
 
+      - name: Ensure multi-size Windows icon (assets/icon.ico)
+        shell: python
+        run: |
+          from pathlib import Path
+          from PIL import Image
+
+          png_path = Path("assets/icon.png")
+          ico_path = Path("assets/icon.ico")
+          if png_path.is_file():
+              im = Image.open(png_path).convert("RGBA")
+              sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+              im.save(ico_path, format="ICO", sizes=sizes)
+              print(f"Generated {ico_path} ({ico_path.stat().st_size} bytes)")
+          elif not ico_path.is_file():
+              raise FileNotFoundError("Missing assets/icon.png and assets/icon.ico")
+
       - name: Build MultiTool.exe
         run: pyinstaller --clean --noconfirm build_exe.spec
 

@@ -62,6 +62,10 @@ def test_main_window_and_pages_smoke(tmp_path: Path) -> None:
     win.gif_page.url_format_combo.setCurrentIndex(1)  # mp4
     assert win.gif_page.gif_menu_card.isHidden()
 
+    # Window icon and sidebar logo loaded
+    assert not win.windowIcon().isNull()
+    assert win.brand_icon_lbl.pixmap() is not None and not win.brand_icon_lbl.pixmap().isNull()
+
     # Update button exists
     assert win.btn_update.text() == "🔄 Update"
 
