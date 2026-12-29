@@ -16,7 +16,9 @@ from typing import Callable
 
 import requests
 
+from multitool.config import get_app_data_dir
 from multitool.utils.ffmpeg_helper import get_subprocess_flags
+from multitool.utils.file_utils import format_size
 from version import (
     APP_VERSION,
     BUILD_COMMIT,
@@ -47,6 +49,8 @@ class UpdateCheckResult:
     commits_behind: int = 0
     download_url: str = ""
     asset_name: str = ""
+    asset_size: int = 0
+    update_kind: str = "full_exe"      # "patch" (~100 KB) or "full_exe" (~170 MB) or "git"
     remote_commit: str = ""
     remote_date: str = ""
     auth_required: bool = False
@@ -258,15 +262,26 @@ def _check_github_release(github_token: str = "") -> UpdateCheckResult:
     tag = str(release_data.get("tag_name") or GITHUB_RELEASE_TAG).strip()
     published_at = str(release_data.get("published_at") or release_data.get("created_at") or "").strip()
 
-    # Locate MultiTool.exe asset
+    # Locate both app_patch.zip (~100 KB) and MultiTool.exe (~170 MB) assets
     exe_url = ""
     exe_name = ""
+    exe_size = 0
+    patch_url = ""
+    patch_name = ""
+    patch_size = 0
     for asset in assets:
         name = str(asset.get("name") or "")
-        if name.lower().endswith(".exe"):
-            exe_url = str(asset.get("url") if token else asset.get("browser_download_url"))
+        lower = name.lower()
+        asset_url = str(asset.get("url") if token else asset.get("browser_download_url"))
+        size = int(asset.get("size") or 0)
+        if lower == "app_patch.zip":
+            patch_url = asset_url
+            patch_name = name
+            patch_size = size
+        elif lower.endswith(".exe") and not exe_url:
+            exe_url = asset_url
             exe_name = name
-            break
+            exe_size = size
 
     # Extract exact build metadata from version.json asset (preferred) or release body
     meta = _fetch_release_version_json(assets, token) or {}
@@ -275,6 +290,7 @@ def _check_github_release(github_token: str = "") -> UpdateCheckResult:
     remote_ver = str(meta.get("version") or "").strip()
     remote_date = str(meta.get("built_at") or published_at).strip()
     commit_msg = str(meta.get("commit_message") or "").strip()
+    required_engine = int(meta.get("min_exe_engine_version") or 1)
 
     if not remote_commit and body:
         m = _COMMIT_MARKER_RE.search(body)
@@ -306,31 +322,50 @@ def _check_github_release(github_token: str = "") -> UpdateCheckResult:
     if body:
         changelog_parts.append(body)
 
-    if not exe_url:
+    # Choose ~100 KB hot-patch if running .exe engine is compatible and app_patch.zip exists
+    try:
+        running_engine = int(os.environ.get("MULTITOOL_EXE_ENGINE_VERSION", "0"))
+    except ValueError:
+        running_engine = 0
+
+    use_patch = bool(patch_url and running_engine >= required_engine)
+    chosen_kind = "patch" if use_patch else "full_exe"
+    chosen_url = patch_url if use_patch else exe_url
+    chosen_name = patch_name if use_patch else exe_name
+    chosen_size = patch_size if use_patch else exe_size
+
+    if not chosen_url:
         return UpdateCheckResult(
             mode="release",
             has_update=False,
             current_version=current_label,
             latest_version=latest_label,
-            summary="Release byl nalezen, ale zatím neobsahuje soubor MultiTool.exe (možná se právě sestavuje).",
+            summary="Release byl nalezen, ale zatím neobsahuje aktualizační balíček (možná se právě sestavuje).",
             changelog="\n\n".join(changelog_parts),
             remote_commit=remote_commit,
             remote_date=remote_date,
         )
+
+    size_hint = f" ({format_size(chosen_size)})" if chosen_size > 0 else ""
+    if has_update:
+        if use_patch:
+            summary = f"⚡ Blesková aktualizace {latest_label}{size_hint} — stahují se jen změněné soubory!"
+        else:
+            summary = f"Je dostupná plná aktualizace {latest_label}{size_hint}."
+    else:
+        summary = "Používáte nejnovější verzi aplikace MultiTool."
 
     return UpdateCheckResult(
         mode="release",
         has_update=has_update,
         current_version=current_label,
         latest_version=latest_label,
-        summary=(
-            f"Je dostupná nová verze {latest_label}!"
-            if has_update
-            else "Používáte nejnovější verzi MultiTool.exe."
-        ),
+        summary=summary,
         changelog="\n\n".join(changelog_parts),
-        download_url=exe_url,
-        asset_name=exe_name,
+        download_url=chosen_url,
+        asset_name=chosen_name,
+        asset_size=chosen_size,
+        update_kind=chosen_kind,
         remote_commit=remote_commit,
         remote_date=remote_date,
     )
@@ -507,6 +542,62 @@ def build_windows_exe_updater_script(
     )
 
 
+def build_windows_exe_restart_script(
+    current_exe: Path,
+    pid: int,
+    tmp_dir: Path,
+) -> str:
+    """Generate a tiny Windows .bat script that waits for exit and restarts MultiTool.exe cleanly via explorer.exe."""
+    clear_lines = "".join(f'set "{var}="\r\n' for var in PYINSTALLER_ENV_VARS)
+    return (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal\r\n"
+        + clear_lines
+        + f'set "TARGET={current_exe}"\r\n'
+        + f'set "TMPDIR={tmp_dir}"\r\n'
+        + f'set "OLDPID={pid}"\r\n'
+        + "set /a TRIES=0\r\n"
+        + ":wait_exit\r\n"
+        + 'tasklist /FI "PID eq %OLDPID%" 2>NUL | find /I "%OLDPID%" >NUL\r\n'
+        + "if not errorlevel 1 (\r\n"
+        + "  timeout /t 1 /nobreak >NUL\r\n"
+        + "  set /a TRIES+=1\r\n"
+        + "  if %TRIES% LSS 30 goto wait_exit\r\n"
+        + ")\r\n"
+        + "timeout /t 1 /nobreak >NUL\r\n"
+        + 'explorer.exe "%TARGET%"\r\n'
+        + "timeout /t 2 /nobreak >NUL\r\n"
+        + 'rmdir /S /Q "%TMPDIR%" >NUL 2>&1\r\n'
+        + 'del "%~f0" >NUL 2>&1\r\n'
+    )
+
+
+def install_patch_zip(zip_path: Path, patch_dir: Path | None = None) -> Path:
+    """Safely extract and atomically install an app_patch.zip into %APPDATA%/MultiTool/app_code."""
+    target_dir = patch_dir or (get_app_data_dir() / "app_code")
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = target_dir.parent / "app_code_staging"
+    backup_dir = target_dir.parent / "app_code_old"
+
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    shutil.rmtree(backup_dir, ignore_errors=True)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        zf.extractall(staging_dir)
+
+    if not (staging_dir / "multitool" / "__init__.py").is_file() or not (staging_dir / "version.py").is_file():
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise RuntimeError("Stažený patch balíček je neúplný (chybí multitool nebo version.py).")
+
+    if target_dir.exists():
+        target_dir.rename(backup_dir)
+    staging_dir.rename(target_dir)
+    shutil.rmtree(backup_dir, ignore_errors=True)
+    return target_dir
+
+
 def apply_update(
     check: UpdateCheckResult,
     github_token: str = "",
@@ -523,7 +614,65 @@ def apply_update(
         if progress_cb:
             progress_cb(pct, msg)
 
-    # 1. Standalone MultiTool.exe mode (GitHub Releases -> download -> temp .bat swap -> restart)
+    # 1A. Fast ~100 KB hot-patch mode for standalone MultiTool.exe
+    if check.mode == "release" and check.update_kind == "patch" and is_frozen_exe():
+        if not check.download_url:
+            return UpdateApplyResult(success=False, message="Nebyl nalezen odkaz ke stažení patch balíčku.")
+
+        token = _resolve_github_token(github_token)
+        headers = _github_headers(token)
+        if "api.github.com" in check.download_url:
+            headers["Accept"] = "application/octet-stream"
+
+        _emit(10.0, f"⚡ Stahuji bleskovou aktualizaci ({format_size(check.asset_size)})…")
+        tmp_dir = Path(tempfile.mkdtemp(prefix="multitool_patch_"))
+        zip_file = tmp_dir / "app_patch.zip"
+
+        with requests.get(check.download_url, headers=headers, stream=True, timeout=60) as resp:
+            resp.raise_for_status()
+            total = int(resp.headers.get("content-length") or check.asset_size or 0)
+            downloaded = 0
+            with zip_file.open("wb") as f:
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if chunk:
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        if total > 0:
+                            pct = min(75.0, 10.0 + (downloaded / total) * 65.0)
+                            _emit(pct, f"⚡ Stahuji patch… {format_size(downloaded)} / {format_size(total)}")
+
+        _emit(85.0, "Instaluji aktualizované soubory…")
+        install_patch_zip(zip_file)
+
+        if sys.platform == "win32":
+            current_exe = Path(sys.executable).resolve()
+            bat_path = tmp_dir / "restart_patched.bat"
+            bat_path.write_text(
+                build_windows_exe_restart_script(current_exe, os.getpid(), tmp_dir),
+                encoding="utf-8",
+            )
+            _emit(100.0, "Hotovo! Restartuji aplikaci…")
+            subprocess.Popen(
+                ["cmd", "/c", str(bat_path)],
+                env=clean_pyinstaller_env(),
+                creationflags=get_subprocess_flags(),
+                close_fds=True,
+            )
+            return UpdateApplyResult(
+                success=True,
+                message="Blesková aktualizace byla nainstalována! Aplikace se restartuje.",
+                needs_restart=True,
+                launched_external_updater=True,
+            )
+
+        _emit(100.0, "Aktualizace nainstalována!")
+        return UpdateApplyResult(
+            success=True,
+            message="Blesková aktualizace byla nainstalována! Aplikace se restartuje.",
+            needs_restart=True,
+        )
+
+    # 1B. Full standalone MultiTool.exe mode (GitHub Releases -> download -> temp .bat swap -> restart)
     if check.mode == "release" and is_frozen_exe():
         if not check.download_url:
             return UpdateApplyResult(
@@ -560,6 +709,9 @@ def apply_update(
                 success=False,
                 message="Stažený soubor je neplatný nebo poškozený. Aktualizace byla zrušena.",
             )
+
+        # Clear any old hot-patch directory so the brand-new .exe starts fresh
+        shutil.rmtree(get_app_data_dir() / "app_code", ignore_errors=True)
 
         if sys.platform == "win32":
             current_exe = Path(sys.executable).resolve()

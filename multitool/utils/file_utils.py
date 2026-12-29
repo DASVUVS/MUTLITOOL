@@ -12,7 +12,12 @@ _INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
 def get_asset_path(filename: str) -> Path:
-    """Resolve a bundled asset path in both PyInstaller (.exe) and source modes."""
+    """Resolve a bundled asset path across hot-patch dir, PyInstaller (.exe), and source modes."""
+    patch_dir = os.environ.get("MULTITOOL_ACTIVE_PATCH_DIR")
+    if patch_dir:
+        candidate = Path(patch_dir) / "assets" / filename
+        if candidate.exists():
+            return candidate
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         candidate = Path(meipass) / "assets" / filename

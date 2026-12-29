@@ -1,14 +1,19 @@
 """Application version, build metadata, and repository constants.
 
-During Windows .exe builds in GitHub Actions, BUILD_COMMIT, BUILD_SHORT_SHA,
-and BUILD_DATE are automatically populated with the exact git commit & timestamp.
+During GitHub Actions builds, BUILD_COMMIT, BUILD_SHORT_SHA, and BUILD_DATE
+are automatically populated with the exact git commit & UTC timestamp.
 """
 
 APP_NAME = "MultiTool"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 BUILD_COMMIT = "dev"
 BUILD_SHORT_SHA = "dev"
 BUILD_DATE = ""
+
+# Minimum MultiTool.exe engine version required by this Python code.
+# Bump this (and EXE_ENGINE_VERSION in main.py) ONLY when adding new binary
+# dependencies to requirements.txt or changing main.py / build_exe.spec.
+MIN_EXE_ENGINE_VERSION = 1
 
 GITHUB_OWNER = "DASVUVS"
 GITHUB_REPO = "MUTLITOOL"

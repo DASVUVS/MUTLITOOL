@@ -203,3 +203,94 @@ def test_frozen_exe_check_uses_github_release_latest_not_git() -> None:
         res_same = updater.check_for_updates()
         assert res_same.mode == "release"
         assert res_same.has_update is False
+
+
+def test_hybrid_hot_patch_selection_and_atomic_install(tmp_path: Path) -> None:
+    import os
+    import zipfile
+
+    release_resp = MagicMock()
+    release_resp.status_code = 200
+    release_resp.json.return_value = {
+        "tag_name": "latest",
+        "body": "Patch release",
+        "published_at": "2026-12-29T18:25:00Z",
+        "assets": [
+            {
+                "name": "app_patch.zip",
+                "size": 95_000,
+                "browser_download_url": "https://example.com/app_patch.zip",
+                "url": "https://api.github.com/assets/10",
+            },
+            {
+                "name": "MultiTool.exe",
+                "size": 178_000_000,
+                "browser_download_url": "https://example.com/MultiTool.exe",
+                "url": "https://api.github.com/assets/11",
+            },
+            {
+                "name": "version.json",
+                "size": 250,
+                "browser_download_url": "https://example.com/version.json",
+                "url": "https://api.github.com/assets/12",
+            },
+        ],
+    }
+    meta_resp = MagicMock()
+    meta_resp.status_code = 200
+    meta_resp.json.return_value = {
+        "version": "1.3.1",
+        "commit_sha": "aaaa1111bbbb2222",
+        "short_sha": "aaaa111",
+        "built_at": "2026-12-29 18:25 UTC",
+        "commit_message": "fix: quick UI tweak",
+        "min_exe_engine_version": 1,
+    }
+
+    # Compatible engine (1 >= 1) -> selects ~95 KB app_patch.zip!
+    with (
+        patch.dict(os.environ, {"MULTITOOL_EXE_ENGINE_VERSION": "1"}, clear=False),
+        patch.object(updater, "is_frozen_exe", return_value=True),
+        patch.object(updater, "BUILD_COMMIT", "000011112222"),
+        patch("multitool.core.updater.requests.get", side_effect=[release_resp, meta_resp]),
+    ):
+        res_patch = updater.check_for_updates()
+        assert res_patch.has_update is True
+        assert res_patch.update_kind == "patch"
+        assert res_patch.asset_name == "app_patch.zip"
+        assert "Blesková aktualizace" in res_patch.summary
+
+    # Older engine (0 < 1) -> falls back to full MultiTool.exe!
+    with (
+        patch.dict(os.environ, {"MULTITOOL_EXE_ENGINE_VERSION": "0"}, clear=False),
+        patch.object(updater, "is_frozen_exe", return_value=True),
+        patch.object(updater, "BUILD_COMMIT", "000011112222"),
+        patch("multitool.core.updater.requests.get", side_effect=[release_resp, meta_resp]),
+    ):
+        res_full = updater.check_for_updates()
+        assert res_full.has_update is True
+        assert res_full.update_kind == "full_exe"
+        assert res_full.asset_name == "MultiTool.exe"
+
+    # Atomic patch install works and rejects incomplete zips
+    good_zip = tmp_path / "good_patch.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("version.py", 'APP_VERSION = "1.3.1"\n')
+        zf.writestr("multitool/__init__.py", "# ok\n")
+    patch_dir = tmp_path / "app_code"
+    installed = updater.install_patch_zip(good_zip, patch_dir=patch_dir)
+    assert (installed / "version.py").is_file()
+    assert (installed / "multitool" / "__init__.py").is_file()
+
+    bad_zip = tmp_path / "bad_patch.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("random.txt", "oops")
+    with pytest.raises(RuntimeError, match="neúplný"):
+        updater.install_patch_zip(bad_zip, patch_dir=patch_dir)
+    # Existing valid installation remains intact
+    assert (patch_dir / "version.py").is_file()
+
+    # Restart script clears PyInstaller env and launches via explorer.exe
+    r_script = updater.build_windows_exe_restart_script(Path("C:/Apps/MultiTool.exe"), 999, tmp_path)
+    assert 'set "_MEIPASS="' in r_script
+    assert 'explorer.exe "%TARGET%"' in r_script
