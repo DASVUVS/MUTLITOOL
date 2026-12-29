@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import requests
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -61,16 +62,28 @@ class DownloaderPage(QWidget):
         self._dl_worker: WorkerThread | None = None
         self._current_info: RemoteMediaInfo | None = None
         self._last_output: Path | None = None
+        self._is_narrow: bool | None = None
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(50)
+        self._resize_timer.timeout.connect(self._apply_responsive_layout)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 24)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setContentsMargins(24, 22, 24, 22)
         root.setSpacing(16)
 
         title = QLabel("Stahování videí a audia")
         title.setObjectName("PageTitle")
         subtitle = QLabel("Stahujte z YouTube, Twitteru (X), Instagramu i TikToku do libovolného formátu a kvality.")
+        subtitle.setWordWrap(True)
         subtitle.setObjectName("PageSubtitle")
         root.addWidget(title)
         root.addWidget(subtitle)
@@ -81,8 +94,8 @@ class DownloaderPage(QWidget):
         url_layout.setContentsMargins(16, 14, 16, 14)
         url_layout.setSpacing(10)
 
-        url_row = QHBoxLayout()
-        url_row.setSpacing(8)
+        self.url_grid = QGridLayout()
+        self.url_grid.setSpacing(8)
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("Vložte odkaz z YouTube, Twitter/X, Instagramu nebo TikToku…")
         self.url_input.textChanged.connect(self._on_url_changed)
@@ -94,10 +107,14 @@ class DownloaderPage(QWidget):
         self.btn_inspect = QPushButton("🔍 Načíst náhled")
         self.btn_inspect.clicked.connect(self._fetch_preview)
 
-        url_row.addWidget(self.url_input, 1)
-        url_row.addWidget(self.btn_paste)
-        url_row.addWidget(self.btn_inspect)
-        url_layout.addLayout(url_row)
+        self.url_btn_bar = QWidget()
+        self.url_btn_bar.setStyleSheet("background: transparent;")
+        ub_layout = QHBoxLayout(self.url_btn_bar)
+        ub_layout.setContentsMargins(0, 0, 0, 0)
+        ub_layout.setSpacing(8)
+        ub_layout.addWidget(self.btn_paste)
+        ub_layout.addWidget(self.btn_inspect)
+        url_layout.addLayout(self.url_grid)
 
         # Preview strip (hidden until inspected)
         self.preview_frame = QWidget()
@@ -107,7 +124,7 @@ class DownloaderPage(QWidget):
         prev_layout.setSpacing(14)
 
         self.thumb_label = QLabel()
-        self.thumb_label.setFixedSize(160, 90)
+        self.thumb_label.setFixedSize(148, 84)
         self.thumb_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.thumb_label.setStyleSheet("background-color: #11151E; border-radius: 8px; border: 1px solid #262E42;")
 
@@ -141,14 +158,14 @@ class DownloaderPage(QWidget):
 
         # Download options card
         opts_card = Card()
-        grid = QGridLayout(opts_card)
-        grid.setContentsMargins(16, 16, 16, 16)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(12)
+        self.opts_grid = QGridLayout(opts_card)
+        self.opts_grid.setContentsMargins(16, 16, 16, 16)
+        self.opts_grid.setHorizontalSpacing(14)
+        self.opts_grid.setVerticalSpacing(10)
 
         # Mode
-        lbl_mode = QLabel("Režim stažení:")
-        lbl_mode.setObjectName("SectionLabel")
+        self.lbl_mode = QLabel("Režim stažení:")
+        self.lbl_mode.setObjectName("SectionLabel")
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("🎬 Video + Zvuk", "video")
         self.mode_combo.addItem("🎵 Pouze Audio (hudba / zvuk)", "audio")
@@ -156,8 +173,8 @@ class DownloaderPage(QWidget):
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
 
         # Target format
-        lbl_fmt = QLabel("Výstupní formát:")
-        lbl_fmt.setObjectName("SectionLabel")
+        self.lbl_fmt = QLabel("Výstupní formát:")
+        self.lbl_fmt.setObjectName("SectionLabel")
         self.format_combo = QComboBox()
 
         # Quality
@@ -166,25 +183,12 @@ class DownloaderPage(QWidget):
         self.quality_combo = QComboBox()
 
         # Custom filename (optional)
-        lbl_name = QLabel("Vlastní název (volitelné):")
-        lbl_name.setObjectName("MutedLabel")
+        self.lbl_name = QLabel("Vlastní název (volitelné):")
+        self.lbl_name.setObjectName("MutedLabel")
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Ponechte prázdné pro původní název videa")
 
         self.playlist_check = QCheckBox("Stáhnout celý playlist / více médií v příspěvku (pokud odkaz obsahuje více položek)")
-
-        grid.addWidget(lbl_mode, 0, 0)
-        grid.addWidget(self.mode_combo, 0, 1)
-        grid.addWidget(lbl_fmt, 0, 2)
-        grid.addWidget(self.format_combo, 0, 3)
-        grid.addWidget(self.lbl_quality, 1, 0)
-        grid.addWidget(self.quality_combo, 1, 1)
-        grid.addWidget(lbl_name, 1, 2)
-        grid.addWidget(self.name_input, 1, 3)
-        grid.addWidget(self.playlist_check, 2, 0, 1, 4)
-
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
         root.addWidget(opts_card)
 
         # Action & progress card
@@ -194,6 +198,7 @@ class DownloaderPage(QWidget):
         act_layout.setSpacing(10)
 
         self.status_label = QLabel("Vložte odkaz a vyberte požadovaný formát a kvalitu.")
+        self.status_label.setWordWrap(True)
         self.status_label.setObjectName("MutedLabel")
 
         self.progress_bar = QProgressBar()
@@ -225,7 +230,70 @@ class DownloaderPage(QWidget):
         root.addWidget(act_card)
         root.addStretch()
 
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
         self._on_mode_changed()
+        self._apply_responsive_layout()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._resize_timer.start()
+
+    def _apply_responsive_layout(self) -> None:
+        narrow = self.width() < 740
+        if self._is_narrow is narrow:
+            return
+        self._is_narrow = narrow
+
+        self.url_grid.removeWidget(self.url_input)
+        self.url_grid.removeWidget(self.url_btn_bar)
+        if narrow:
+            self.url_grid.addWidget(self.url_input, 0, 0)
+            self.url_grid.addWidget(self.url_btn_bar, 1, 0)
+            self.url_grid.setColumnStretch(0, 1)
+            self.url_grid.setColumnStretch(1, 0)
+        else:
+            self.url_grid.addWidget(self.url_input, 0, 0)
+            self.url_grid.addWidget(self.url_btn_bar, 0, 1)
+            self.url_grid.setColumnStretch(0, 1)
+            self.url_grid.setColumnStretch(1, 0)
+
+        pairs = [
+            (self.lbl_mode, self.mode_combo),
+            (self.lbl_fmt, self.format_combo),
+            (self.lbl_quality, self.quality_combo),
+            (self.lbl_name, self.name_input),
+        ]
+        for lbl, field in pairs:
+            self.opts_grid.removeWidget(lbl)
+            self.opts_grid.removeWidget(field)
+        self.opts_grid.removeWidget(self.playlist_check)
+
+        if narrow:
+            row = 0
+            for lbl, field in pairs:
+                self.opts_grid.addWidget(lbl, row, 0)
+                self.opts_grid.addWidget(field, row + 1, 0)
+                row += 2
+            self.opts_grid.addWidget(self.playlist_check, row, 0)
+            self.opts_grid.setColumnStretch(0, 1)
+            for col in (1, 2, 3):
+                self.opts_grid.setColumnStretch(col, 0)
+        else:
+            self.opts_grid.addWidget(self.lbl_mode, 0, 0)
+            self.opts_grid.addWidget(self.mode_combo, 0, 1)
+            self.opts_grid.addWidget(self.lbl_fmt, 0, 2)
+            self.opts_grid.addWidget(self.format_combo, 0, 3)
+            self.opts_grid.addWidget(self.lbl_quality, 1, 0)
+            self.opts_grid.addWidget(self.quality_combo, 1, 1)
+            self.opts_grid.addWidget(self.lbl_name, 1, 2)
+            self.opts_grid.addWidget(self.name_input, 1, 3)
+            self.opts_grid.addWidget(self.playlist_check, 2, 0, 1, 4)
+            self.opts_grid.setColumnStretch(0, 0)
+            self.opts_grid.setColumnStretch(1, 1)
+            self.opts_grid.setColumnStretch(2, 0)
+            self.opts_grid.setColumnStretch(3, 1)
 
     def _paste_clipboard(self) -> None:
         clip = QGuiApplication.clipboard()
@@ -402,4 +470,4 @@ class DownloaderPage(QWidget):
         QMessageBox.critical(self, "Chyba stahování", err)
 
     def _open_last_output(self) -> None:
-        open_in_file_explorer(self._last_output or self.config.output_path)
+        open_in_file_explorer(self._last_output or self.config.output_path, fallback_dir=self.config.output_path)

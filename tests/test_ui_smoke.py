@@ -66,7 +66,25 @@ def test_main_window_and_pages_smoke(tmp_path: Path) -> None:
     assert not win.windowIcon().isNull()
     assert win.brand_icon_lbl.pixmap() is not None and not win.brand_icon_lbl.pixmap().isNull()
 
-    # Update button exists
-    assert win.btn_update.text() == "🔄 Aktualizace"
+    # Update button exists and sidebar collapses/expands cleanly
+    assert "Aktualizace" in win.btn_update.text()
+    assert win.sidebar.width() == 236
+    win.toggle_sidebar()
+    assert win.sidebar.width() == 68
+    assert win.btn_update.text() == "🔄"
+    win.toggle_sidebar()
+    assert win.sidebar.width() == 236
+
+    # Responsive reflow in GifPage & DownloaderPage
+    win.gif_page.resize(600, 700)
+    win.gif_page._apply_responsive_layout()
+    assert win.gif_page._is_narrow is True
+    win.gif_page.resize(900, 700)
+    win.gif_page._apply_responsive_layout()
+    assert win.gif_page._is_narrow is False
+
+    win.downloader_page.resize(600, 700)
+    win.downloader_page._apply_responsive_layout()
+    assert win.downloader_page._is_narrow is True
 
     win.close()

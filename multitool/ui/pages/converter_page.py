@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -78,14 +79,21 @@ class ConverterPage(QWidget):
         self._setup_ui()
 
     def _setup_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 24)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setContentsMargins(24, 22, 24, 22)
         root.setSpacing(16)
 
         # Header
         title = QLabel("Multikonvertor")
         title.setObjectName("PageTitle")
-        subtitle = QLabel("Převeďte obrázky, videa, audio nebo PDF do libovolného podporovaného formátu.")
+        subtitle = QLabel("Převeďte obrázky, videa, audio, PDF nebo Office dokumenty do podporovaných formátů.")
+        subtitle.setWordWrap(True)
         subtitle.setObjectName("PageSubtitle")
         root.addWidget(title)
         root.addWidget(subtitle)
@@ -118,7 +126,7 @@ class ConverterPage(QWidget):
         self.category_badge.setObjectName("PlatformBadge")
         self.category_badge.setVisible(False)
 
-        self.btn_remove = QPushButton("Odebrat vybraný")
+        self.btn_remove = QPushButton("Odebrat")
         self.btn_remove.clicked.connect(self._remove_selected)
         self.btn_clear = QPushButton("Vymazat vše")
         self.btn_clear.clicked.connect(self.clear_files)
@@ -146,10 +154,8 @@ class ConverterPage(QWidget):
         row1.setSpacing(12)
         fmt_lbl = QLabel("Cílový formát:")
         fmt_lbl.setObjectName("SectionLabel")
-        fmt_lbl.setFixedWidth(120)
 
         self.format_combo = QComboBox()
-        self.format_combo.setMinimumWidth(300)
         self.format_combo.setEnabled(False)
         self.format_combo.addItem("Nejprve přidejte soubor…", "")
         self.format_combo.currentIndexChanged.connect(self._refresh_context_options)
@@ -160,7 +166,7 @@ class ConverterPage(QWidget):
 
         # Contextual options container
         self.ctx_row = QHBoxLayout()
-        self.ctx_row.setSpacing(14)
+        self.ctx_row.setSpacing(12)
 
         # Image quality
         self.img_q_lbl = QLabel("Kvalita obrázku (%):")
@@ -227,6 +233,7 @@ class ConverterPage(QWidget):
         action_layout.setSpacing(10)
 
         self.status_label = QLabel("Připraveno ke konverzi.")
+        self.status_label.setWordWrap(True)
         self.status_label.setObjectName("MutedLabel")
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -257,6 +264,9 @@ class ConverterPage(QWidget):
         action_layout.addLayout(btn_row)
         root.addWidget(action_card)
         root.addStretch()
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
 
     def add_files(self, paths: list[str]) -> None:
         skipped: list[str] = []
@@ -428,4 +438,4 @@ class ConverterPage(QWidget):
 
     def _open_last_output(self) -> None:
         target = self._last_output or self.config.output_path
-        open_in_file_explorer(target)
+        open_in_file_explorer(target, fallback_dir=self.config.output_path)

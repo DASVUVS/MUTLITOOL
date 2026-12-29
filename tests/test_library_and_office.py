@@ -30,6 +30,18 @@ def test_open_folder_on_windows_uses_explorer_not_startfile(tmp_path: Path) -> N
     assert target.is_dir()
     mock_popen.assert_called_once_with(["explorer.exe", os.path.abspath(str(target))])
 
+    # Test selecting a file with spaces passes "/select," and norm_path separately
+    sample_file = target / "Grafix - Drift Away.mp3"
+    sample_file.write_bytes(b"123")
+    with (
+        patch.object(file_utils.sys, "platform", "win32"),
+        patch.object(file_utils.subprocess, "Popen") as mock_popen2,
+    ):
+        file_utils.open_in_file_explorer(sample_file, fallback_dir=target)
+    mock_popen2.assert_called_once_with(
+        ["explorer.exe", "/select,", os.path.normpath(os.path.abspath(str(sample_file)))]
+    )
+
 
 def test_normalize_format_strips_star_and_description() -> None:
     assert normalize_format("★ MP3 (doporučeno)") == "mp3"

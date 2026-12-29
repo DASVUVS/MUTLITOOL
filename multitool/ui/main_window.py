@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -210,8 +210,32 @@ class UpdateDialog(QDialog):
         self.detail_lbl.setText(err)
 
 
+# Central menu definition: (icon_key, fallback_emoji, label, page_index)
+# Drop optional PNG files into assets/icons/<icon_key>.png to replace emojis automatically.
+MENU_ITEMS: list[tuple[str, str, str, int]] = [
+    ("converter", "🔄", "Multikonvertor", 0),
+    ("downloader", "⬇️", "Stahování videí", 1),
+    ("gif", "🎞️", "GIF Studio", 2),
+    ("library", "🗂️", "Knihovna", 3),
+    ("settings", "⚙️", "Nastavení", 4),
+]
+
+SIDEBAR_EXPANDED_WIDTH = 236
+SIDEBAR_COLLAPSED_WIDTH = 68
+
+
+def load_menu_icon(key: str) -> QIcon | None:
+    """Load an optional custom PNG icon from assets/icons/<key>.png if present."""
+    png_path = get_asset_path(f"icons/{key}.png")
+    if png_path.is_file():
+        icon = QIcon(str(png_path))
+        if not icon.isNull():
+            return icon
+    return None
+
+
 class MainWindow(QMainWindow):
-    """Primary MultiTool window with sidebar navigation and 1-click Update button."""
+    """Primary MultiTool window with collapsible sidebar navigation and 1-click Update button."""
 
     def __init__(self, config: AppConfig | None = None, check_updates_on_start: bool = True) -> None:
         super().__init__()
@@ -219,11 +243,13 @@ class MainWindow(QMainWindow):
         self._nav_buttons: list[QPushButton] = []
         self._bg_update_worker: SimpleWorkerThread | None = None
         self._cached_update_check: UpdateCheckResult | None = None
+        self._sidebar_collapsed: bool = bool(self.config.sidebar_collapsed)
+        self._update_available: bool = False
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self._apply_window_icon()
         self.resize(1080, 740)
-        self.setMinimumSize(900, 620)
+        self.setMinimumSize(520, 560)
         self._setup_ui()
 
         if check_updates_on_start and self.config.auto_check_updates:
@@ -246,19 +272,19 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         # --- Sidebar ---
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(236)
-        sb_layout = QVBoxLayout(sidebar)
-        sb_layout.setContentsMargins(14, 20, 14, 16)
-        sb_layout.setSpacing(6)
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("Sidebar")
+        self.sb_layout = QVBoxLayout(self.sidebar)
+        self.sb_layout.setContentsMargins(12, 16, 12, 14)
+        self.sb_layout.setSpacing(6)
 
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(4, 0, 4, 12)
-        brand_row.setSpacing(9)
+        # Top header: Logo + Title + Version + Collapse toggle
+        self.brand_row = QHBoxLayout()
+        self.brand_row.setContentsMargins(2, 0, 2, 10)
+        self.brand_row.setSpacing(8)
 
         self.brand_icon_lbl = QLabel()
-        self.brand_icon_lbl.setFixedSize(30, 30)
+        self.brand_icon_lbl.setFixedSize(28, 28)
         self.brand_icon_lbl.setStyleSheet("background: transparent;")
         png_path = get_asset_path("icon.png")
         if png_path.is_file():
@@ -266,53 +292,60 @@ class MainWindow(QMainWindow):
             if not pix.isNull():
                 self.brand_icon_lbl.setPixmap(
                     pix.scaled(
-                        30,
-                        30,
+                        28,
+                        28,
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
                 )
 
-        brand_lbl = QLabel(APP_NAME)
-        brand_lbl.setObjectName("BrandTitle")
-        version_badge = QLabel(f"v{APP_VERSION}")
-        version_badge.setObjectName("VersionBadge")
-        brand_row.addWidget(self.brand_icon_lbl)
-        brand_row.addWidget(brand_lbl)
-        brand_row.addStretch()
-        brand_row.addWidget(version_badge)
-        sb_layout.addLayout(brand_row)
+        self.brand_lbl = QLabel(APP_NAME)
+        self.brand_lbl.setObjectName("BrandTitle")
+        self.version_badge = QLabel(f"v{APP_VERSION}")
+        self.version_badge.setObjectName("VersionBadge")
 
-        nav_items = [
-            ("🔄  Multikonvertor", 0),
-            ("⬇️  Stahování videí", 1),
-            ("🎞️  GIF Studio", 2),
-            ("🗂️  Knihovna", 3),
-            ("⚙️  Nastavení", 4),
-        ]
-        for text, idx in nav_items:
-            btn = QPushButton(text)
+        self.btn_toggle_sidebar = QPushButton("◀")
+        self.btn_toggle_sidebar.setObjectName("SidebarToggle")
+        self.btn_toggle_sidebar.setFixedSize(30, 30)
+        self.btn_toggle_sidebar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle_sidebar.clicked.connect(self.toggle_sidebar)
+
+        self.brand_row.addWidget(self.brand_icon_lbl)
+        self.brand_row.addWidget(self.brand_lbl)
+        self.brand_row.addWidget(self.version_badge)
+        self.brand_row.addStretch()
+        self.brand_row.addWidget(self.btn_toggle_sidebar)
+        self.sb_layout.addLayout(self.brand_row)
+
+        # Navigation buttons (auto-support custom PNG icons in assets/icons/<key>.png)
+        for icon_key, emoji, label, idx in MENU_ITEMS:
+            btn = QPushButton()
             btn.setObjectName("NavButton")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(label)
+            btn.setProperty("icon_key", icon_key)
+            btn.setProperty("emoji", emoji)
+            btn.setProperty("label_text", label)
             btn.clicked.connect(lambda _checked=False, i=idx: self.switch_page(i))
             self._nav_buttons.append(btn)
-            sb_layout.addWidget(btn)
+            self.sb_layout.addWidget(btn)
 
-        sb_layout.addStretch()
+        self.sb_layout.addStretch()
 
         # Quick open output folder button (strictly opens folder in Explorer, never relaunches .exe)
-        btn_output = QPushButton("📁 Otevřít výstupy")
-        btn_output.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_output.clicked.connect(lambda: open_folder(self.config.output_path))
-        sb_layout.addWidget(btn_output)
+        self.btn_output = QPushButton()
+        self.btn_output.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_output.setToolTip("Otevřít složku výstupů ve Windows")
+        self.btn_output.clicked.connect(lambda: open_folder(self.config.output_path))
+        self.sb_layout.addWidget(self.btn_output)
 
         # Prominent 1-Click Update Button
-        self.btn_update = QPushButton("🔄 Aktualizace")
+        self.btn_update = QPushButton()
         self.btn_update.setObjectName("UpdateButton")
         self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_update.setToolTip("Zkontrolovat a jedním kliknutím aktualizovat aplikaci z GitHubu")
         self.btn_update.clicked.connect(self.open_update_dialog)
-        sb_layout.addWidget(self.btn_update)
+        self.sb_layout.addWidget(self.btn_update)
 
         # --- Pages stack ---
         self.stack = QStackedWidget()
@@ -329,11 +362,60 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.library_page)
         self.stack.addWidget(self.settings_page)
 
-        root.addWidget(sidebar)
+        root.addWidget(self.sidebar)
         root.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
+        self._apply_sidebar_state()
         self.switch_page(0)
+
+    def _style_icon_button(self, btn: QPushButton, icon_key: str, emoji: str, label: str, collapsed: bool) -> None:
+        custom_icon = load_menu_icon(icon_key)
+        if custom_icon is not None:
+            btn.setIcon(custom_icon)
+            btn.setIconSize(QSize(20, 20))
+            btn.setText("" if collapsed else f"  {label}")
+        else:
+            btn.setIcon(QIcon())
+            btn.setText(emoji if collapsed else f"{emoji}  {label}")
+
+    def toggle_sidebar(self) -> None:
+        self._sidebar_collapsed = not self._sidebar_collapsed
+        self.config.sidebar_collapsed = self._sidebar_collapsed
+        self.config.save()
+        self._apply_sidebar_state()
+
+    def _apply_sidebar_state(self) -> None:
+        collapsed = self._sidebar_collapsed
+        self.sidebar.setFixedWidth(SIDEBAR_COLLAPSED_WIDTH if collapsed else SIDEBAR_EXPANDED_WIDTH)
+        self.sb_layout.setContentsMargins(8 if collapsed else 12, 16, 8 if collapsed else 12, 14)
+
+        self.brand_icon_lbl.setVisible(not collapsed)
+        self.brand_lbl.setVisible(not collapsed)
+        self.version_badge.setVisible(not collapsed)
+        self.btn_toggle_sidebar.setText("☰" if collapsed else "◀")
+        self.btn_toggle_sidebar.setToolTip("Rozbalit menu" if collapsed else "Sbalit menu na ikonky")
+
+        for btn in self._nav_buttons:
+            icon_key = str(btn.property("icon_key") or "")
+            emoji = str(btn.property("emoji") or "")
+            label = str(btn.property("label_text") or "")
+            self._style_icon_button(btn, icon_key, emoji, label, collapsed)
+            btn.setProperty("collapsed", "true" if collapsed else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+        self._style_icon_button(self.btn_output, "output", "📁", "Otevřít výstupy", collapsed)
+        self._refresh_update_button_text()
+
+    def _refresh_update_button_text(self) -> None:
+        collapsed = self._sidebar_collapsed
+        if self._update_available:
+            self._style_icon_button(self.btn_update, "update", "🚀", "Nová aktualizace!", collapsed)
+            self.btn_update.setToolTip("Nová aktualizace je k dispozici — klikněte pro instalaci")
+        else:
+            self._style_icon_button(self.btn_update, "update", "🔄", "Aktualizace", collapsed)
+            self.btn_update.setToolTip("Zkontrolovat a jedním kliknutím aktualizovat aplikaci z GitHubu")
 
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
@@ -352,7 +434,8 @@ class MainWindow(QMainWindow):
     def _on_bg_update_checked(self, result: UpdateCheckResult) -> None:
         self._cached_update_check = result
         if result.has_update:
-            self.btn_update.setText("🚀 Nová aktualizace!")
+            self._update_available = True
+            self._refresh_update_button_text()
             self.btn_update.setProperty("available", "true")
             self.btn_update.style().unpolish(self.btn_update)
             self.btn_update.style().polish(self.btn_update)

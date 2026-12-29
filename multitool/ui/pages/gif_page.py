@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -55,6 +55,11 @@ class GifPage(QWidget):
         self._worker: WorkerThread | None = None
         self._inspect_worker: SimpleWorkerThread | None = None
         self._last_output: Path | None = None
+        self._is_narrow: bool | None = None
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(50)
+        self._resize_timer.timeout.connect(self._apply_responsive_layout)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -65,7 +70,7 @@ class GifPage(QWidget):
         scroll.setWidgetResizable(True)
         content = QWidget()
         root = QVBoxLayout(content)
-        root.setContentsMargins(28, 24, 28, 24)
+        root.setContentsMargins(24, 22, 24, 22)
         root.setSpacing(15)
 
         title = QLabel("GIF Studio")
@@ -79,9 +84,9 @@ class GifPage(QWidget):
         root.addWidget(title)
         root.addWidget(subtitle)
 
-        # Source mode toggle buttons
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(10)
+        # Source mode toggle buttons (responsive grid: 2 cols wide, 1 col narrow)
+        self.mode_grid = QGridLayout()
+        self.mode_grid.setSpacing(10)
         self.btn_mode_local = QPushButton("🎞️ Z lokálního videa")
         self.btn_mode_local.setObjectName("SegmentButton")
         self.btn_mode_local.clicked.connect(lambda: self._switch_source_mode("local"))
@@ -89,11 +94,7 @@ class GifPage(QWidget):
         self.btn_mode_url = QPushButton("🔗 Z odkazu (Twitter / IG / TikTok / YT)")
         self.btn_mode_url.setObjectName("SegmentButton")
         self.btn_mode_url.clicked.connect(lambda: self._switch_source_mode("url"))
-
-        mode_row.addWidget(self.btn_mode_local)
-        mode_row.addWidget(self.btn_mode_url)
-        mode_row.addStretch()
-        root.addLayout(mode_row)
+        root.addLayout(self.mode_grid)
 
         # Stacked input panel (Local vs URL)
         self.input_stack = QStackedWidget()
@@ -114,6 +115,7 @@ class GifPage(QWidget):
         local_layout.addWidget(self.drop_zone)
 
         self.local_info_label = QLabel("Zatím není vybráno žádné video.")
+        self.local_info_label.setWordWrap(True)
         self.local_info_label.setObjectName("MutedLabel")
         local_layout.addWidget(self.local_info_label)
         self.input_stack.addWidget(local_panel)
@@ -124,21 +126,25 @@ class GifPage(QWidget):
         url_layout.setContentsMargins(16, 14, 16, 14)
         url_layout.setSpacing(12)
 
-        url_row = QHBoxLayout()
-        url_row.setSpacing(8)
+        self.url_grid = QGridLayout()
+        self.url_grid.setSpacing(8)
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("Vložte odkaz z Twitteru/X (i tweet s GIFem), Instagramu, TikToku, YouTube nebo přímý .gif…")
+        self.url_input.setPlaceholderText("Vložte odkaz z Twitteru/X (i tweet s GIFem), Instagramu, TikToku, YouTube nebo .gif…")
         self.url_input.returnPressed.connect(self._inspect_url)
 
-        btn_paste = QPushButton("📋 Vložit")
-        btn_paste.clicked.connect(self._paste_url)
+        self.btn_paste_url = QPushButton("📋 Vložit")
+        self.btn_paste_url.clicked.connect(self._paste_url)
         self.btn_inspect_url = QPushButton("🔍 Zjistit obsah")
         self.btn_inspect_url.clicked.connect(self._inspect_url)
 
-        url_row.addWidget(self.url_input, 1)
-        url_row.addWidget(btn_paste)
-        url_row.addWidget(self.btn_inspect_url)
-        url_layout.addLayout(url_row)
+        self.url_btn_bar = QWidget()
+        self.url_btn_bar.setStyleSheet("background: transparent;")
+        ub_layout = QHBoxLayout(self.url_btn_bar)
+        ub_layout.setContentsMargins(0, 0, 0, 0)
+        ub_layout.setSpacing(8)
+        ub_layout.addWidget(self.btn_paste_url)
+        ub_layout.addWidget(self.btn_inspect_url)
+        url_layout.addLayout(self.url_grid)
 
         # Detected link metadata row
         detect_row = QHBoxLayout()
@@ -185,32 +191,32 @@ class GifPage(QWidget):
         menu_title.setObjectName("SectionLabel")
         gif_layout.addWidget(menu_title)
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(10)
+        self.settings_grid = QGridLayout()
+        self.settings_grid.setHorizontalSpacing(14)
+        self.settings_grid.setVerticalSpacing(10)
 
         # Start / End trim
-        lbl_start = QLabel("Začátek (od):")
-        lbl_start.setObjectName("MutedLabel")
+        self.lbl_start = QLabel("Začátek (od):")
+        self.lbl_start.setObjectName("MutedLabel")
         self.start_input = QLineEdit()
         self.start_input.setPlaceholderText("00:00 (od začátku)")
 
-        lbl_end = QLabel("Konec (do):")
-        lbl_end.setObjectName("MutedLabel")
+        self.lbl_end = QLabel("Konec (do):")
+        self.lbl_end.setObjectName("MutedLabel")
         self.end_input = QLineEdit()
         self.end_input.setPlaceholderText("prázdné = do konce (např. 00:08)")
 
         # FPS
-        lbl_fps = QLabel("Snímková frekvence (FPS):")
-        lbl_fps.setObjectName("MutedLabel")
+        self.lbl_fps = QLabel("Snímková frekvence (FPS):")
+        self.lbl_fps.setObjectName("MutedLabel")
         self.fps_spin = QSpinBox()
         self.fps_spin.setRange(5, 30)
         self.fps_spin.setValue(15)
         self.fps_spin.setSuffix(" fps")
 
         # Width
-        lbl_width = QLabel("Šířka (rozlišení):")
-        lbl_width.setObjectName("MutedLabel")
+        self.lbl_width = QLabel("Šířka (rozlišení):")
+        self.lbl_width.setObjectName("MutedLabel")
         self.width_combo = QComboBox()
         self.width_combo.addItem("Původní velikost", 0)
         self.width_combo.addItem("320 px (velmi malý)", 320)
@@ -221,15 +227,15 @@ class GifPage(QWidget):
         self.width_combo.setCurrentIndex(2)  # 480 px
 
         # Quality preset
-        lbl_qual = QLabel("Kvalita barev / komprese:")
-        lbl_qual.setObjectName("MutedLabel")
+        self.lbl_qual = QLabel("Kvalita barev / komprese:")
+        self.lbl_qual.setObjectName("MutedLabel")
         self.quality_combo = QComboBox()
         for key, (label, _, _) in GIF_QUALITY_PRESETS.items():
             self.quality_combo.addItem(label, key)
 
         # Speed
-        lbl_speed = QLabel("Rychlost přehrávání:")
-        lbl_speed.setObjectName("MutedLabel")
+        self.lbl_speed = QLabel("Rychlost přehrávání:")
+        self.lbl_speed.setObjectName("MutedLabel")
         self.speed_combo = QComboBox()
         for sp, label in [
             (0.5, "0.5× (zpomalené)"),
@@ -243,8 +249,8 @@ class GifPage(QWidget):
         self.speed_combo.setCurrentIndex(2)
 
         # Loop
-        lbl_loop = QLabel("Opakování smyčky:")
-        lbl_loop.setObjectName("MutedLabel")
+        self.lbl_loop = QLabel("Opakování smyčky:")
+        self.lbl_loop.setObjectName("MutedLabel")
         self.loop_combo = QComboBox()
         self.loop_combo.addItem("Nekonečná smyčka", 0)
         self.loop_combo.addItem("Přehrát pouze 1×", -1)
@@ -255,29 +261,7 @@ class GifPage(QWidget):
         self.boomerang_check = QCheckBox("Boomerang efekt (tam a zpět)")
         self.boomerang_check.toggled.connect(lambda checked: self.reverse_check.setEnabled(not checked))
 
-        grid.addWidget(lbl_start, 0, 0)
-        grid.addWidget(self.start_input, 0, 1)
-        grid.addWidget(lbl_end, 0, 2)
-        grid.addWidget(self.end_input, 0, 3)
-
-        grid.addWidget(lbl_fps, 1, 0)
-        grid.addWidget(self.fps_spin, 1, 1)
-        grid.addWidget(lbl_width, 1, 2)
-        grid.addWidget(self.width_combo, 1, 3)
-
-        grid.addWidget(lbl_qual, 2, 0)
-        grid.addWidget(self.quality_combo, 2, 1)
-        grid.addWidget(lbl_speed, 2, 2)
-        grid.addWidget(self.speed_combo, 2, 3)
-
-        grid.addWidget(lbl_loop, 3, 0)
-        grid.addWidget(self.loop_combo, 3, 1)
-        grid.addWidget(self.reverse_check, 3, 2)
-        grid.addWidget(self.boomerang_check, 3, 3)
-
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
-        gif_layout.addLayout(grid)
+        gif_layout.addLayout(self.settings_grid)
         root.addWidget(self.gif_menu_card)
 
         # --- Progress & Actions ---
@@ -287,6 +271,7 @@ class GifPage(QWidget):
         act_layout.setSpacing(10)
 
         self.status_label = QLabel("Připraveno k vytvoření GIFu.")
+        self.status_label.setWordWrap(True)
         self.status_label.setObjectName("MutedLabel")
 
         self.progress_bar = QProgressBar()
@@ -322,6 +307,99 @@ class GifPage(QWidget):
         outer.addWidget(scroll)
 
         self._switch_source_mode("local")
+        self._apply_responsive_layout()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._resize_timer.start()
+
+    def _apply_responsive_layout(self) -> None:
+        narrow = self.width() < 740
+        if self._is_narrow is narrow:
+            return
+        self._is_narrow = narrow
+
+        # Reflow source mode buttons
+        for w in (self.btn_mode_local, self.btn_mode_url):
+            self.mode_grid.removeWidget(w)
+        if narrow:
+            self.mode_grid.addWidget(self.btn_mode_local, 0, 0)
+            self.mode_grid.addWidget(self.btn_mode_url, 1, 0)
+            self.mode_grid.setColumnStretch(0, 1)
+            self.mode_grid.setColumnStretch(1, 0)
+        else:
+            self.mode_grid.addWidget(self.btn_mode_local, 0, 0)
+            self.mode_grid.addWidget(self.btn_mode_url, 0, 1)
+            self.mode_grid.setColumnStretch(0, 0)
+            self.mode_grid.setColumnStretch(1, 0)
+            self.mode_grid.setColumnStretch(2, 1)
+
+        # Reflow URL input + buttons
+        self.url_grid.removeWidget(self.url_input)
+        self.url_grid.removeWidget(self.url_btn_bar)
+        if narrow:
+            self.url_grid.addWidget(self.url_input, 0, 0)
+            self.url_grid.addWidget(self.url_btn_bar, 1, 0)
+            self.url_grid.setColumnStretch(0, 1)
+            self.url_grid.setColumnStretch(1, 0)
+        else:
+            self.url_grid.addWidget(self.url_input, 0, 0)
+            self.url_grid.addWidget(self.url_btn_bar, 0, 1)
+            self.url_grid.setColumnStretch(0, 1)
+            self.url_grid.setColumnStretch(1, 0)
+
+        # Reflow GIF Settings grid (4x4 wide -> 1-column stack narrow)
+        pairs = [
+            (self.lbl_start, self.start_input),
+            (self.lbl_end, self.end_input),
+            (self.lbl_fps, self.fps_spin),
+            (self.lbl_width, self.width_combo),
+            (self.lbl_qual, self.quality_combo),
+            (self.lbl_speed, self.speed_combo),
+            (self.lbl_loop, self.loop_combo),
+        ]
+        for lbl, field in pairs:
+            self.settings_grid.removeWidget(lbl)
+            self.settings_grid.removeWidget(field)
+        self.settings_grid.removeWidget(self.reverse_check)
+        self.settings_grid.removeWidget(self.boomerang_check)
+
+        if narrow:
+            row = 0
+            for lbl, field in pairs:
+                self.settings_grid.addWidget(lbl, row, 0)
+                self.settings_grid.addWidget(field, row + 1, 0)
+                row += 2
+            self.settings_grid.addWidget(self.reverse_check, row, 0)
+            self.settings_grid.addWidget(self.boomerang_check, row + 1, 0)
+            self.settings_grid.setColumnStretch(0, 1)
+            for col in (1, 2, 3):
+                self.settings_grid.setColumnStretch(col, 0)
+        else:
+            self.settings_grid.addWidget(self.lbl_start, 0, 0)
+            self.settings_grid.addWidget(self.start_input, 0, 1)
+            self.settings_grid.addWidget(self.lbl_end, 0, 2)
+            self.settings_grid.addWidget(self.end_input, 0, 3)
+
+            self.settings_grid.addWidget(self.lbl_fps, 1, 0)
+            self.settings_grid.addWidget(self.fps_spin, 1, 1)
+            self.settings_grid.addWidget(self.lbl_width, 1, 2)
+            self.settings_grid.addWidget(self.width_combo, 1, 3)
+
+            self.settings_grid.addWidget(self.lbl_qual, 2, 0)
+            self.settings_grid.addWidget(self.quality_combo, 2, 1)
+            self.settings_grid.addWidget(self.lbl_speed, 2, 2)
+            self.settings_grid.addWidget(self.speed_combo, 2, 3)
+
+            self.settings_grid.addWidget(self.lbl_loop, 3, 0)
+            self.settings_grid.addWidget(self.loop_combo, 3, 1)
+            self.settings_grid.addWidget(self.reverse_check, 3, 2)
+            self.settings_grid.addWidget(self.boomerang_check, 3, 3)
+
+            self.settings_grid.setColumnStretch(0, 0)
+            self.settings_grid.setColumnStretch(1, 1)
+            self.settings_grid.setColumnStretch(2, 0)
+            self.settings_grid.setColumnStretch(3, 1)
 
     def _switch_source_mode(self, mode: str) -> None:
         self._source_mode = mode
@@ -509,4 +587,4 @@ class GifPage(QWidget):
         QMessageBox.critical(self, "Chyba při zpracování", err)
 
     def _open_last_output(self) -> None:
-        open_in_file_explorer(self._last_output or self.config.output_path)
+        open_in_file_explorer(self._last_output or self.config.output_path, fallback_dir=self.config.output_path)

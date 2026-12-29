@@ -91,17 +91,23 @@ def test_clean_pyinstaller_env_and_bat_script() -> None:
     assert 'set "_PYI_ARCHIVE_FILE="' in script
     assert "timeout /t 2 /nobreak" in script
     assert 'move /Y "%NEWFILE%" "%TARGET%"' in script
-    assert 'start "" /D "%TARGET_DIR%" "%TARGET%"' in script
+    assert 'explorer.exe "%TARGET%"' in script
     assert 'del "%~f0"' in script
 
 
-def test_single_pass_webm_with_special_chars_to_mp3(tmp_path: Path) -> None:
+def test_single_pass_webm_with_special_chars_and_cover_art_to_mp3(tmp_path: Path) -> None:
     import subprocess
-    from multitool.core.downloader import _collect_existing_paths, _transcode_audio_single_pass
+    from PIL import Image
+    from multitool.core.downloader import (
+        _collect_existing_paths,
+        _prepare_cover_jpg,
+        _transcode_audio_single_pass,
+    )
+    from multitool.ui.pages.library_page import LibraryEntry, ThumbnailWorker
     from multitool.utils.ffmpeg_helper import probe_media, require_ffmpeg
 
     ffmpeg = require_ffmpeg()
-    webm = tmp_path / "Grafix - Drift Away (ft. WHAT EVA) [TuI1TqtYbqc].webm"
+    webm = tmp_path / "Grafix - Drift Away (ft. WHAT EVA).webm"
     subprocess.run(
         [
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
@@ -112,6 +118,12 @@ def test_single_pass_webm_with_special_chars_to_mp3(tmp_path: Path) -> None:
         check=True,
     )
 
+    # Create a matching .webp thumbnail like YouTube does
+    thumb_webp = webm.with_suffix(".webp")
+    Image.new("RGB", (320, 180), (99, 102, 241)).save(thumb_webp, format="WEBP")
+    cover_jpg = _prepare_cover_jpg(webm, tmp_path)
+    assert cover_jpg is not None and cover_jpg.is_file()
+
     # _collect_existing_paths ignores deleted/missing paths and returns real existing file
     ghost = tmp_path / "deleted.webm"
     info = {"requested_downloads": [{"filepath": str(ghost)}, {"filepath": str(webm)}]}
@@ -119,14 +131,22 @@ def test_single_pass_webm_with_special_chars_to_mp3(tmp_path: Path) -> None:
     assert found == [webm]
 
     out_dir = tmp_path / "out"
-    mp3 = _transcode_audio_single_pass(webm, out_dir, "mp3", "192", ffmpeg)
+    mp3 = _transcode_audio_single_pass(webm, out_dir, "mp3", "192", ffmpeg, cover_path=cover_jpg)
     assert mp3.is_file()
     assert mp3.suffix == ".mp3"
-    assert mp3.name.startswith("Grafix - Drift Away (ft. WHAT EVA) [TuI1TqtYbqc]")
+    assert mp3.name == "Grafix - Drift Away (ft. WHAT EVA).mp3"
     # Verify ID3v2.3 header (b"ID3\x03") for Windows Media Player compatibility
     assert mp3.read_bytes()[:4] == b"ID3\x03"
     media = probe_media(mp3, ffmpeg)
     assert media.has_audio is True
+
+    # Verify Knihovna ThumbnailWorker extracts the embedded cover art from the MP3!
+    st = mp3.stat()
+    entry = LibraryEntry(path=mp3, name=mp3.name, ext="MP3", kind="audio", size=st.st_size, mtime=st.st_mtime)
+    worker = ThumbnailWorker([entry])
+    extracted = worker._load_or_create_thumb(entry, ffmpeg)
+    assert extracted is not None and not extracted.isNull()
+    assert extracted.width() > 0 and extracted.height() > 0
 
 
 def test_frozen_exe_check_uses_github_release_latest_not_git() -> None:

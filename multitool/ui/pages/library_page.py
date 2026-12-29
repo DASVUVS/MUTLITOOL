@@ -171,7 +171,7 @@ class ThumbnailWorker(QThread):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._entries = [e for e in entries if e.kind in ("image", "video")]
+        self._entries = [e for e in entries if e.kind in ("image", "video", "audio")]
         self._custom_ffmpeg_path = custom_ffmpeg_path
         self._stop = False
 
@@ -209,6 +209,35 @@ class ThumbnailWorker(QThread):
             except Exception:
                 pass
             return scaled
+
+        if entry.kind == "audio" and ffmpeg:
+            try:
+                proc = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", str(entry.path),
+                        "-an",
+                        "-vcodec", "mjpeg",
+                        "-frames:v", "1",
+                        "-vf", "scale=320:-1",
+                        str(cache_file),
+                    ],
+                    capture_output=True,
+                    timeout=6,
+                    creationflags=get_subprocess_flags(),
+                )
+                if proc.returncode == 0 and cache_file.is_file() and cache_file.stat().st_size > 0:
+                    img = QImage(str(cache_file))
+                    if not img.isNull():
+                        return img
+                else:
+                    cache_file.unlink(missing_ok=True)
+            except Exception:
+                try:
+                    cache_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return None
 
         if entry.kind == "video" and ffmpeg:
             for seek in ("00:00:01", "00:00:00"):
@@ -298,7 +327,7 @@ class HoverPreviewPopup(QFrame):
                 movie.start()
             else:
                 self._set_static_preview(entry, thumb_pixmap)
-        elif entry.kind in ("image", "video"):
+        elif entry.kind in ("image", "video") or (entry.kind == "audio" and thumb_pixmap is not None):
             self._set_static_preview(entry, thumb_pixmap)
         else:
             self.media_lbl.setVisible(False)

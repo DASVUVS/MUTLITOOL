@@ -138,6 +138,28 @@ QPushButton#NavButton[active="true"] {
     border-left: 3px solid #6366F1;
 }
 
+QPushButton#NavButton[collapsed="true"] {
+    text-align: center;
+    padding: 11px 0px;
+    font-size: 17px;
+}
+
+QPushButton#SidebarToggle {
+    background-color: transparent;
+    color: #94A3B8;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 4px 6px;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+QPushButton#SidebarToggle:hover {
+    background-color: #1F2636;
+    color: #F8FAFC;
+    border-color: #2E374D;
+}
+
 QPushButton {
     background-color: #1F2636;
     color: #E2E8F0;

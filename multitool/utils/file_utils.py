@@ -43,7 +43,7 @@ def unique_output_path(directory: str | Path, stem: str, ext: str) -> Path:
     candidate = out_dir / f"{safe_stem}.{clean_ext}"
     counter = 1
     while candidate.exists():
-        candidate = out_dir / f"{safe_stem}_{counter}.{clean_ext}"
+        candidate = out_dir / f"{safe_stem} ({counter}).{clean_ext}"
         counter += 1
     return candidate
 
@@ -146,18 +146,25 @@ def open_file_default_app(file_path: str | Path) -> None:
         subprocess.Popen(["xdg-open", abs_file])
 
 
-def open_in_file_explorer(path: str | Path) -> None:
-    """Open a folder or highlight a file in the system file explorer."""
-    target = Path(path).resolve()
-    if target.is_file():
-        abs_file = os.path.abspath(str(target))
+def open_in_file_explorer(path: str | Path, fallback_dir: str | Path | None = None) -> None:
+    """Open a folder or highlight a specific file in the system file explorer."""
+    norm_path = os.path.normpath(os.path.abspath(str(path)))
+    if os.path.isfile(norm_path):
         if sys.platform == "win32":
-            subprocess.Popen(["explorer.exe", f"/select,{abs_file}"])
+            # Separate "/select," and norm_path so Windows quotes only the path, not "/select,"
+            subprocess.Popen(["explorer.exe", "/select,", norm_path])
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", abs_file])
+            subprocess.Popen(["open", "-R", norm_path])
         else:
-            subprocess.Popen(["xdg-open", os.path.dirname(abs_file)])
+            subprocess.Popen(["xdg-open", os.path.dirname(norm_path)])
         return
 
-    # Directory (or non-existent directory path -> create it safely)
-    open_folder(target)
+    if os.path.isdir(norm_path):
+        open_folder(norm_path)
+        return
+
+    if fallback_dir is not None:
+        open_folder(fallback_dir)
+        return
+
+    open_folder(os.path.dirname(norm_path) or norm_path)

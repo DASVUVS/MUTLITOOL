@@ -500,7 +500,7 @@ def build_windows_exe_updater_script(
         + "  if %SWAP_TRIES% LSS 20 goto swap_file\r\n"
         + '  copy /Y "%NEWFILE%" "%TARGET%" >NUL 2>&1\r\n'
         + ")\r\n"
-        + 'start "" /D "%TARGET_DIR%" "%TARGET%"\r\n'
+        + 'explorer.exe "%TARGET%"\r\n'
         + "timeout /t 2 /nobreak >NUL\r\n"
         + 'rmdir /S /Q "%TMPDIR%" >NUL 2>&1\r\n'
         + 'del "%~f0" >NUL 2>&1\r\n'
