@@ -481,6 +481,7 @@ class SongBookPage(QWidget):
 
         self.btn_rename_folder = QPushButton("✏️")
         self.btn_rename_folder.setFixedWidth(36)
+        self.btn_rename_folder.setStyleSheet("padding: 6px 0px;")
         self.btn_rename_folder.setToolTip("Přejmenovat vybranou složku")
         self.btn_rename_folder.clicked.connect(self._rename_active_folder)
         self.btn_rename_folder.setVisible(False)
@@ -488,6 +489,7 @@ class SongBookPage(QWidget):
         self.btn_delete_folder = QPushButton("🗑️")
         self.btn_delete_folder.setObjectName("DangerButton")
         self.btn_delete_folder.setFixedWidth(36)
+        self.btn_delete_folder.setStyleSheet("padding: 6px 0px;")
         self.btn_delete_folder.setToolTip("Smazat vybranou složku (písničky zůstanou v knihovně)")
         self.btn_delete_folder.clicked.connect(self._delete_active_folder)
         self.btn_delete_folder.setVisible(False)
@@ -655,6 +657,7 @@ class SongBookPage(QWidget):
         self.btn_delete_song.setToolTip("Smazat písničku")
         self.btn_delete_song.setObjectName("DangerButton")
         self.btn_delete_song.setFixedWidth(40)
+        self.btn_delete_song.setStyleSheet("padding: 6px 0px;")
         self.btn_delete_song.clicked.connect(self._delete_current_song)
 
         row_top.addWidget(self.btn_back)
@@ -676,8 +679,10 @@ class SongBookPage(QWidget):
 
         lbl_tr = QLabel("Transpozice:")
         lbl_tr.setObjectName("SectionLabel")
-        self.btn_tr_down = QPushButton("−1")
-        self.btn_tr_down.setFixedWidth(40)
+        self.btn_tr_down = QPushButton("−")
+        self.btn_tr_down.setFixedWidth(38)
+        self.btn_tr_down.setStyleSheet("padding: 6px 0px; font-size: 16px; font-weight: 700;")
+        self.btn_tr_down.setToolTip("Posunout o půltón dolů (−1)")
         self.btn_tr_down.clicked.connect(lambda: self._change_transpose(-1))
 
         self.lbl_tr_val = QLabel("0")
@@ -685,8 +690,10 @@ class SongBookPage(QWidget):
         self.lbl_tr_val.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_tr_val.setFixedWidth(42)
 
-        self.btn_tr_up = QPushButton("+1")
-        self.btn_tr_up.setFixedWidth(40)
+        self.btn_tr_up = QPushButton("+")
+        self.btn_tr_up.setFixedWidth(38)
+        self.btn_tr_up.setStyleSheet("padding: 6px 0px; font-size: 16px; font-weight: 700;")
+        self.btn_tr_up.setToolTip("Posunout o půltón nahoru (+1)")
         self.btn_tr_up.clicked.connect(lambda: self._change_transpose(1))
 
         self.btn_tr_reset = QPushButton("Reset")
@@ -697,12 +704,14 @@ class SongBookPage(QWidget):
         self.notation_combo.addItem("Mezinárodní (B / Am)", "intl")
         self.notation_combo.currentIndexChanged.connect(self._on_notation_changed)
 
-        self.btn_font_minus = QPushButton("A−")
-        self.btn_font_minus.setFixedWidth(40)
+        self.btn_font_minus = QPushButton("− Zmenšit")
+        self.btn_font_minus.setStyleSheet("padding: 6px 12px;")
+        self.btn_font_minus.setToolTip("Zmenšit velikost písma")
         self.btn_font_minus.clicked.connect(lambda: self._change_font(-2))
 
-        self.btn_font_plus = QPushButton("A+")
-        self.btn_font_plus.setFixedWidth(40)
+        self.btn_font_plus = QPushButton("+ Zvětšit")
+        self.btn_font_plus.setStyleSheet("padding: 6px 12px;")
+        self.btn_font_plus.setToolTip("Zvětšit velikost písma")
         self.btn_font_plus.clicked.connect(lambda: self._change_font(2))
 
         row_play.addWidget(lbl_tr)
@@ -727,6 +736,7 @@ class SongBookPage(QWidget):
 
         self.btn_scroll_top = QPushButton("⏮")
         self.btn_scroll_top.setFixedWidth(36)
+        self.btn_scroll_top.setStyleSheet("padding: 6px 0px;")
         self.btn_scroll_top.setToolTip("Skočit na začátek písničky")
         self.btn_scroll_top.clicked.connect(self._scroll_to_top)
 
@@ -734,7 +744,8 @@ class SongBookPage(QWidget):
         lbl_spd.setObjectName("MutedLabel")
 
         self.btn_spd_down = QPushButton("−")
-        self.btn_spd_down.setFixedWidth(30)
+        self.btn_spd_down.setFixedWidth(32)
+        self.btn_spd_down.setStyleSheet("padding: 4px 0px; font-size: 15px; font-weight: 700;")
         self.btn_spd_down.clicked.connect(lambda: self.speed_slider.setValue(max(1, self.speed_slider.value() - 1)))
 
         self.speed_slider = QSlider(Qt.Orientation.Horizontal)
@@ -744,7 +755,8 @@ class SongBookPage(QWidget):
         self.speed_slider.valueChanged.connect(self._on_speed_changed)
 
         self.btn_spd_up = QPushButton("+")
-        self.btn_spd_up.setFixedWidth(30)
+        self.btn_spd_up.setFixedWidth(32)
+        self.btn_spd_up.setStyleSheet("padding: 4px 0px; font-size: 15px; font-weight: 700;")
         self.btn_spd_up.clicked.connect(lambda: self.speed_slider.setValue(min(20, self.speed_slider.value() + 1)))
 
         self.lbl_speed_val = QLabel("5 / 20")
