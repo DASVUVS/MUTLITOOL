@@ -93,11 +93,12 @@ class ConverterPage(QWidget):
         # Drop zone
         self.drop_zone = DropZone(
             title="Přetáhněte soubory sem nebo klikněte pro výběr",
-            subtitle="Obrázky (PNG, JPG, WEBP, ICO…) • Videa (MP4, MKV, MOV, WEBM…) • Audio (MP3, WAV, FLAC…) • PDF",
+            subtitle="Obrázky • Videa • Audio • PDF • Office (PowerPoint, Word, Excel → PDF)",
             file_filter=(
                 "Podporované soubory (*.png *.jpg *.jpeg *.webp *.bmp *.ico *.tiff *.tif *.gif "
                 "*.mp4 *.mkv *.webm *.mov *.avi *.flv *.wmv *.m4v "
-                "*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma *.pdf);;Všechny soubory (*.*)"
+                "*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma "
+                "*.pdf *.pptx *.ppt *.docx *.doc *.xlsx *.xls);;Všechny soubory (*.*)"
             ),
             allow_multiple=True,
         )

@@ -12,6 +12,10 @@ hiddenimports = [
     "yt_dlp",
     "imageio_ffmpeg",
     "certifi",
+    "win32com",
+    "win32com.client",
+    "pythoncom",
+    "pywintypes",
 ]
 
 for pkg in ("imageio_ffmpeg", "yt_dlp", "certifi"):

@@ -22,12 +22,28 @@ def test_main_window_and_pages_smoke(tmp_path: Path) -> None:
     cfg = AppConfig(output_dir=str(tmp_path / "out"), auto_check_updates=False)
     win = MainWindow(config=cfg, check_updates_on_start=False)
 
-    # Switch across all pages
-    for idx in range(4):
+    # Switch across all 5 pages (Converter, Downloader, GIF, Library, Settings)
+    for idx in range(5):
         win.switch_page(idx)
         assert win.stack.currentIndex() == idx
 
-    # Test ConverterPage smart format loading
+    # Test DownloaderPage recommended MP3 label + clean data
+    win.downloader_page.mode_combo.setCurrentIndex(1)  # audio
+    assert "★ MP3" in win.downloader_page.format_combo.itemText(0)
+    assert win.downloader_page.format_combo.itemData(0) == "mp3"
+
+    # Test LibraryPage with a real file in Grid & List views
+    out_dir = tmp_path / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 64), (0, 128, 255)).save(out_dir / "demo.png")
+    win.library_page.refresh()
+    assert len(win.library_page._visible_entries) == 1
+    win.library_page._set_view_mode("list")
+    assert win.library_page.table.rowCount() == 1
+    win.library_page._set_view_mode("grid")
+    win.library_page._stop_thumb_worker()
+
+    # Test ConverterPage smart format loading (including Office -> PDF)
     sample_png = tmp_path / "icon.png"
     Image.new("RGB", (64, 64), (255, 0, 0)).save(sample_png)
     win.converter_page.add_files([str(sample_png)])

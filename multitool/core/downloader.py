@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,11 +11,25 @@ from urllib.parse import urlparse
 
 import yt_dlp
 
-from multitool.utils.ffmpeg_helper import CancelledError, ProgressCallback, require_ffmpeg
-from multitool.utils.file_utils import format_duration, format_size, sanitize_filename
+from multitool.utils.ffmpeg_helper import (
+    CancelledError,
+    ProgressCallback,
+    require_ffmpeg,
+    run_ffmpeg_with_progress,
+)
+from multitool.utils.file_utils import format_duration, format_size, sanitize_filename, unique_output_path
 
 VIDEO_FORMATS = ["mp4", "mkv", "webm", "mov", "avi"]
 AUDIO_FORMATS = ["mp3", "m4a", "wav", "flac", "ogg", "opus"]
+
+AUDIO_FORMAT_CHOICES: list[tuple[str, str]] = [
+    ("mp3", "★ MP3 (doporučeno)"),
+    ("m4a", "M4A (AAC)"),
+    ("wav", "WAV (bezztrátový)"),
+    ("flac", "FLAC (bezztrátový)"),
+    ("ogg", "OGG (Vorbis)"),
+    ("opus", "OPUS"),
+]
 
 VIDEO_QUALITIES: list[tuple[str, str]] = [
     ("best", "Nejlepší dostupná"),
@@ -33,6 +48,16 @@ AUDIO_BITRATES: list[tuple[str, str]] = [
     ("128", "128 kbps (kompaktní)"),
     ("0", "Původní / Best"),
 ]
+
+
+def normalize_format(fmt: str) -> str:
+    """Extract clean lowercase file extension even if passed a UI label like '★ MP3 (doporučeno)'."""
+    cleaned = fmt.strip().lstrip("★*• ").strip()
+    # Strip parenthetical notes like "(doporučeno)"
+    cleaned = re.sub(r"\s*\(.*?\)", "", cleaned).strip()
+    # Take first alphanumeric token
+    match = re.search(r"[A-Za-z0-9]+", cleaned)
+    return match.group(0).lower() if match else "mp3"
 
 
 @dataclass
@@ -213,7 +238,7 @@ def download_media(
     out_dir = Path(request.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    target_fmt = request.target_format.lstrip(".").lower()
+    target_fmt = normalize_format(request.target_format)
     downloaded_files: list[Path] = []
 
     def _progress_hook(d: dict[str, Any]) -> None:
@@ -233,7 +258,7 @@ def download_media(
                 parts.append(f"ETA {format_duration(eta)}")
             progress_cb(min(90.0, pct), " • ".join(parts))
         elif status == "finished" and progress_cb:
-            progress_cb(92.0, "Zpracovávám a spojuji formát (FFmpeg)…")
+            progress_cb(92.0, "Zpracovávám a převádím formát (FFmpeg)…")
 
     def _postprocessor_hook(d: dict[str, Any]) -> None:
         if cancel_event and cancel_event.is_set():
@@ -262,17 +287,45 @@ def download_media(
         "restrictfilenames": False,
         "windowsfilenames": True,
         "overwrites": False,
+        "nopostoverwrites": False,
     })
 
     postprocessors: list[dict[str, Any]] = []
     if request.mode == "audio":
+        bitrate = request.audio_bitrate if (request.audio_bitrate and request.audio_bitrate != "0") else "320"
         pp: dict[str, Any] = {
             "key": "FFmpegExtractAudio",
             "preferredcodec": target_fmt,
+            "preferredquality": bitrate,
         }
-        if request.audio_bitrate and request.audio_bitrate != "0":
-            pp["preferredquality"] = request.audio_bitrate
         postprocessors.append(pp)
+
+        # Enforce 100% standard Windows Media Player / Hudba compatible encoding
+        if target_fmt == "mp3":
+            opts["postprocessor_args"] = {
+                "extractaudio": [
+                    "-c:a", "libmp3lame",
+                    "-b:a", f"{bitrate}k",
+                    "-ar", "44100",
+                    "-ac", "2",
+                    "-id3v2_version", "3",
+                    "-write_id3v1", "1",
+                ],
+            }
+        elif target_fmt == "m4a":
+            opts["postprocessor_args"] = {
+                "extractaudio": [
+                    "-c:a", "aac",
+                    "-b:a", f"{bitrate}k",
+                    "-ar", "44100",
+                    "-ac", "2",
+                    "-movflags", "+faststart",
+                ],
+            }
+        elif target_fmt == "wav":
+            opts["postprocessor_args"] = {
+                "extractaudio": ["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"],
+            }
     else:
         if target_fmt in ("mp4", "mkv", "webm"):
             opts["merge_output_format"] = target_fmt
@@ -291,7 +344,6 @@ def download_media(
         info = ydl.extract_info(clean_url, download=True)
 
         if not downloaded_files and info:
-            # Collect resulting filepath(s) from info dict
             entries = info.get("entries") if info.get("_type") == "playlist" else [info]
             for entry in entries or []:
                 if not entry:
@@ -310,6 +362,40 @@ def download_media(
                         downloaded_files.append(alt)
                     elif guessed.exists():
                         downloaded_files.append(guessed)
+
+    # Safeguard for audio mode: if any file did not end up with clean target extension, transcode directly with FFmpeg
+    if request.mode == "audio" and downloaded_files:
+        bitrate = request.audio_bitrate if (request.audio_bitrate and request.audio_bitrate != "0") else "320"
+        verified: list[Path] = []
+        for fpath in downloaded_files:
+            if fpath.suffix.lstrip(".").lower() == target_fmt:
+                verified.append(fpath)
+                continue
+            fixed = unique_output_path(fpath.parent, fpath.stem, target_fmt)
+            cmd = [ffmpeg_path, "-y", "-hide_banner", "-i", str(fpath), "-vn"]
+            if target_fmt == "mp3":
+                cmd.extend([
+                    "-c:a", "libmp3lame", "-b:a", f"{bitrate}k",
+                    "-ar", "44100", "-ac", "2", "-id3v2_version", "3", "-write_id3v1", "1",
+                ])
+            elif target_fmt == "m4a":
+                cmd.extend(["-c:a", "aac", "-b:a", f"{bitrate}k", "-ar", "44100", "-ac", "2", "-movflags", "+faststart"])
+            elif target_fmt == "wav":
+                cmd.extend(["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"])
+            elif target_fmt == "flac":
+                cmd.extend(["-c:a", "flac"])
+            elif target_fmt == "ogg":
+                cmd.extend(["-c:a", "libvorbis", "-b:a", f"{bitrate}k"])
+            elif target_fmt == "opus":
+                cmd.extend(["-c:a", "libopus", "-b:a", f"{bitrate}k"])
+            cmd.append(str(fixed))
+            run_ffmpeg_with_progress(cmd, progress_cb=progress_cb, cancel_event=cancel_event, status_prefix=f"Převádím na {target_fmt.upper()}")
+            try:
+                fpath.unlink(missing_ok=True)
+            except OSError:
+                pass
+            verified.append(fixed)
+        downloaded_files = verified
 
     if progress_cb:
         progress_cb(100.0, "Stahování dokončeno!")

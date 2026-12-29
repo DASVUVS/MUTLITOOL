@@ -102,21 +102,48 @@ def parse_time_to_seconds(text: str) -> float | None:
     raise ValueError("Neplatný formát času (použijte např. 12.5 nebo 01:30).")
 
 
+def open_folder(folder_path: str | Path) -> None:
+    """Ensure a folder exists and open it directly in the system file manager.
+
+    On Windows, explicitly invokes explorer.exe with the absolute folder path
+    so Windows ShellExecute can never accidentally launch a sibling .exe file
+    sharing the same name (e.g. Downloads/MultiTool vs Downloads/MultiTool.exe).
+    """
+    abs_dir = os.path.abspath(str(folder_path))
+    os.makedirs(abs_dir, exist_ok=True)
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer.exe", abs_dir])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", abs_dir])
+    else:
+        subprocess.Popen(["xdg-open", abs_dir])
+
+
+def open_file_default_app(file_path: str | Path) -> None:
+    """Open a file directly in the operating system's default application."""
+    abs_file = os.path.abspath(str(file_path))
+    if not os.path.exists(abs_file):
+        raise FileNotFoundError(f"Soubor neexistuje: {abs_file}")
+    if sys.platform == "win32":
+        os.startfile(abs_file)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", abs_file])
+    else:
+        subprocess.Popen(["xdg-open", abs_file])
+
+
 def open_in_file_explorer(path: str | Path) -> None:
     """Open a folder or highlight a file in the system file explorer."""
     target = Path(path).resolve()
-    if not target.exists():
-        target = target.parent
-    if sys.platform == "win32":
-        if target.is_file():
-            subprocess.Popen(["explorer", "/select,", str(target)])
+    if target.is_file():
+        abs_file = os.path.abspath(str(target))
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer.exe", f"/select,{abs_file}"])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", abs_file])
         else:
-            os.startfile(str(target))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        if target.is_file():
-            subprocess.Popen(["open", "-R", str(target)])
-        else:
-            subprocess.Popen(["open", str(target)])
-    else:
-        folder = target.parent if target.is_file() else target
-        subprocess.Popen(["xdg-open", str(folder)])
+            subprocess.Popen(["xdg-open", os.path.dirname(abs_file)])
+        return
+
+    # Directory (or non-existent directory path -> create it safely)
+    open_folder(target)

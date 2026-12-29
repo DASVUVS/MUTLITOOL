@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from multitool.config import AppConfig
 from multitool.core.downloader import (
     AUDIO_BITRATES,
-    AUDIO_FORMATS,
+    AUDIO_FORMAT_CHOICES,
     VIDEO_FORMATS,
     VIDEO_QUALITIES,
     DownloadRequest,
@@ -32,6 +32,7 @@ from multitool.core.downloader import (
     detect_platform,
     download_media,
     fetch_media_info,
+    normalize_format,
 )
 from multitool.ui.widgets import Card, SimpleWorkerThread, WorkerThread
 from multitool.utils.file_utils import format_duration, open_in_file_explorer
@@ -244,8 +245,8 @@ class DownloaderPage(QWidget):
         self.quality_combo.clear()
 
         if mode == "audio":
-            for fmt in AUDIO_FORMATS:
-                self.format_combo.addItem(fmt.upper(), fmt)
+            for fmt, label in AUDIO_FORMAT_CHOICES:
+                self.format_combo.addItem(label, fmt)
             self.lbl_quality.setText("Audio kvalita:")
             for val, label in AUDIO_BITRATES:
                 self.quality_combo.addItem(label, val)
@@ -337,7 +338,7 @@ class DownloaderPage(QWidget):
             return
 
         mode = str(self.mode_combo.currentData() or "video")
-        fmt = str(self.format_combo.currentData() or ("mp3" if mode == "audio" else "mp4"))
+        fmt = normalize_format(str(self.format_combo.currentData() or ("mp3" if mode == "audio" else "mp4")))
         qual = str(self.quality_combo.currentData() or ("192" if mode == "audio" else "best"))
 
         req = DownloadRequest(

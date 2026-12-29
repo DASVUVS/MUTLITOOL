@@ -354,4 +354,66 @@ QScrollBar::handle:vertical:hover {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
 }
+
+QFrame#LibraryCard {
+    background-color: #171B26;
+    border: 1px solid #242B3D;
+    border-radius: 12px;
+}
+
+QFrame#LibraryCard:hover {
+    background-color: #1E2436;
+    border: 1px solid #6366F1;
+}
+
+QTableWidget#LibraryTable {
+    background-color: #141821;
+    border: 1px solid #242B3D;
+    border-radius: 12px;
+    gridline-color: #1E2433;
+    outline: none;
+    padding: 4px;
+}
+
+QTableWidget#LibraryTable::item {
+    padding: 6px 10px;
+    border-bottom: 1px solid #1C2230;
+}
+
+QTableWidget#LibraryTable::item:selected {
+    background-color: #232D47;
+    color: #FFFFFF;
+}
+
+QTableWidget#LibraryTable::item:hover {
+    background-color: #1C2336;
+}
+
+QHeaderView::section {
+    background-color: #171C28;
+    color: #94A3B8;
+    border: none;
+    border-bottom: 1px solid #262E42;
+    padding: 8px 10px;
+    font-weight: 600;
+    font-size: 12px;
+}
+
+QMenu {
+    background-color: #171C28;
+    color: #E2E8F0;
+    border: 1px solid #2E374D;
+    border-radius: 8px;
+    padding: 4px;
+}
+
+QMenu::item {
+    padding: 6px 16px;
+    border-radius: 5px;
+}
+
+QMenu::item:selected {
+    background-color: #6366F1;
+    color: #FFFFFF;
+}
 """

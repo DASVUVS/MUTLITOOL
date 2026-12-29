@@ -30,9 +30,10 @@ from multitool.core.updater import (
 from multitool.ui.pages.converter_page import ConverterPage
 from multitool.ui.pages.downloader_page import DownloaderPage
 from multitool.ui.pages.gif_page import GifPage
+from multitool.ui.pages.library_page import LibraryPage
 from multitool.ui.pages.settings_page import SettingsPage
 from multitool.ui.widgets import SimpleWorkerThread
-from multitool.utils.file_utils import open_in_file_explorer
+from multitool.utils.file_utils import open_folder
 from version import APP_NAME, APP_VERSION
 
 
@@ -255,7 +256,8 @@ class MainWindow(QMainWindow):
             ("🔄  Multikonvertor", 0),
             ("⬇️  Stahování videí", 1),
             ("🎞️  GIF Studio", 2),
-            ("⚙️  Nastavení", 3),
+            ("🗂️  Knihovna", 3),
+            ("⚙️  Nastavení", 4),
         ]
         for text, idx in nav_items:
             btn = QPushButton(text)
@@ -267,10 +269,10 @@ class MainWindow(QMainWindow):
 
         sb_layout.addStretch()
 
-        # Quick open output folder button
+        # Quick open output folder button (strictly opens folder in Explorer, never relaunches .exe)
         btn_output = QPushButton("📁 Otevřít výstupy")
         btn_output.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_output.clicked.connect(lambda: open_in_file_explorer(self.config.output_path))
+        btn_output.clicked.connect(lambda: open_folder(self.config.output_path))
         sb_layout.addWidget(btn_output)
 
         # Prominent 1-Click Update Button
@@ -286,12 +288,14 @@ class MainWindow(QMainWindow):
         self.converter_page = ConverterPage(self.config)
         self.downloader_page = DownloaderPage(self.config)
         self.gif_page = GifPage(self.config)
+        self.library_page = LibraryPage(self.config)
         self.settings_page = SettingsPage(self.config)
         self.settings_page.request_update_check.connect(self.open_update_dialog)
 
         self.stack.addWidget(self.converter_page)
         self.stack.addWidget(self.downloader_page)
         self.stack.addWidget(self.gif_page)
+        self.stack.addWidget(self.library_page)
         self.stack.addWidget(self.settings_page)
 
         root.addWidget(sidebar)
@@ -306,6 +310,8 @@ class MainWindow(QMainWindow):
             btn.setProperty("active", "true" if i == index else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        if index == 3:
+            self.library_page.refresh()
 
     def _background_update_check(self) -> None:
         self._bg_update_worker = SimpleWorkerThread(check_for_updates, self.config.github_token, parent=self)

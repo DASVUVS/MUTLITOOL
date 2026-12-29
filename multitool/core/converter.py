@@ -25,6 +25,7 @@ class FileCategory(str, Enum):
     VIDEO = "video"
     AUDIO = "audio"
     PDF = "pdf"
+    OFFICE = "office"
     UNSUPPORTED = "unsupported"
 
 
@@ -33,6 +34,7 @@ CATEGORY_LABELS: dict[FileCategory, str] = {
     FileCategory.VIDEO: "Video",
     FileCategory.AUDIO: "Audio",
     FileCategory.PDF: "PDF dokument",
+    FileCategory.OFFICE: "Office dokument",
     FileCategory.UNSUPPORTED: "Nepodporovaný formát",
 }
 
@@ -40,6 +42,7 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".ico", ".tiff", "
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".flv", ".wmv", ".m4v", ".mpeg", ".mpg", ".ts", ".3gp"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".wma", ".aiff"}
 PDF_EXTENSIONS = {".pdf"}
+OFFICE_EXTENSIONS = {".pptx", ".ppt", ".docx", ".doc", ".xlsx", ".xls"}
 
 # Target formats available for each detected category (only sensible conversions!)
 TARGET_FORMATS: dict[FileCategory, list[str]] = {
@@ -47,6 +50,7 @@ TARGET_FORMATS: dict[FileCategory, list[str]] = {
     FileCategory.VIDEO: ["mp4", "mkv", "webm", "mov", "avi", "gif", "mp3", "wav", "flac", "m4a", "ogg", "aac", "opus"],
     FileCategory.AUDIO: ["mp3", "wav", "flac", "m4a", "ogg", "aac", "opus"],
     FileCategory.PDF: ["png", "jpg", "webp", "txt", "docx"],
+    FileCategory.OFFICE: ["pdf"],
     FileCategory.UNSUPPORTED: [],
 }
 
@@ -99,6 +103,8 @@ def detect_category(file_path: str | Path) -> FileCategory:
         return FileCategory.AUDIO
     if ext in PDF_EXTENSIONS:
         return FileCategory.PDF
+    if ext in OFFICE_EXTENSIONS:
+        return FileCategory.OFFICE
     return FileCategory.UNSUPPORTED
 
 
@@ -309,12 +315,21 @@ def _convert_video_or_audio(
     if target_fmt in audio_targets:
         cmd.extend(["-vn"])
         if target_fmt == "mp3":
-            cmd.extend(["-c:a", "libmp3lame", "-b:a", options.audio_bitrate])
+            cmd.extend([
+                "-c:a", "libmp3lame",
+                "-b:a", options.audio_bitrate,
+                "-ar", "44100",
+                "-ac", "2",
+                "-id3v2_version", "3",
+                "-write_id3v1", "1",
+            ])
         elif target_fmt == "wav":
-            cmd.extend(["-c:a", "pcm_s16le"])
+            cmd.extend(["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"])
         elif target_fmt == "flac":
             cmd.extend(["-c:a", "flac"])
-        elif target_fmt in ("m4a", "aac"):
+        elif target_fmt == "m4a":
+            cmd.extend(["-c:a", "aac", "-b:a", options.audio_bitrate, "-ar", "44100", "-ac", "2", "-movflags", "+faststart"])
+        elif target_fmt == "aac":
             cmd.extend(["-c:a", "aac", "-b:a", options.audio_bitrate])
         elif target_fmt == "ogg":
             cmd.extend(["-c:a", "libvorbis", "-b:a", options.audio_bitrate])
@@ -426,6 +441,10 @@ def convert_file(
         return _convert_image(src, fmt, out_dir, opts, progress_cb, cancel_event)
     if category == FileCategory.PDF:
         return _convert_pdf(src, fmt, out_dir, opts, progress_cb, cancel_event)
+    if category == FileCategory.OFFICE:
+        from multitool.core.office_converter import convert_office_to_pdf
+
+        return convert_office_to_pdf(src, out_dir, progress_cb, cancel_event)
     if category in (FileCategory.VIDEO, FileCategory.AUDIO):
         return _convert_video_or_audio(src, fmt, out_dir, opts, progress_cb, cancel_event)
 

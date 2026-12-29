@@ -23,7 +23,7 @@ from multitool.config import AppConfig
 from multitool.core.updater import is_git_installation, update_yt_dlp_package
 from multitool.ui.widgets import Card, SimpleWorkerThread
 from multitool.utils.ffmpeg_helper import get_ffmpeg_path
-from multitool.utils.file_utils import open_in_file_explorer
+from multitool.utils.file_utils import open_folder
 from version import APP_VERSION, GITHUB_REPO_URL
 
 
@@ -71,7 +71,7 @@ class SettingsPage(QWidget):
         btn_browse_out = QPushButton("Změnit složku…")
         btn_browse_out.clicked.connect(self._browse_output_dir)
         btn_open_out = QPushButton("Otevřít")
-        btn_open_out.clicked.connect(lambda: open_in_file_explorer(self.config.output_path))
+        btn_open_out.clicked.connect(lambda: open_folder(self.config.output_path))
         out_row.addWidget(self.output_dir_input, 1)
         out_row.addWidget(btn_browse_out)
         out_row.addWidget(btn_open_out)
