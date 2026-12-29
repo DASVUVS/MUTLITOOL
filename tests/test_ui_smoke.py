@@ -99,7 +99,8 @@ def test_main_window_and_pages_smoke(tmp_path: Path) -> None:
     assert win.sidebar.width() == 68
     assert win.header_expanded.isHidden()
     assert not win.header_collapsed.isHidden()
-    assert win.btn_update.text() == "🔄"
+    assert not win.btn_update.icon().isNull()
+    assert win.btn_update.text() == ""
     win.toggle_sidebar()
     assert win.sidebar.width() == 248
 

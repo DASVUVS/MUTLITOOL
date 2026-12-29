@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import quote_plus, unquote
 
 from PySide6.QtCore import QElapsedTimer, QPoint, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCursor, QGuiApplication, QWheelEvent
+from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QWheelEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -47,6 +47,7 @@ from multitool.core.songbook_chords import (
     transpose_chord,
 )
 from multitool.core.songbook_db import FolderRecord, SongBookDB, SongRecord
+from multitool.core.songbook_pdf import export_song_to_pdf
 from multitool.core.songbook_scraper import (
     OnlineSongResult,
     download_song_chordpro,
@@ -646,6 +647,10 @@ class SongBookPage(QWidget):
         self.btn_export_txt = QPushButton("💾 Export")
         self.btn_export_txt.clicked.connect(self._export_current_song)
 
+        self.btn_print_pdf = QPushButton("🖨️ Tisk")
+        self.btn_print_pdf.setToolTip("Vygeneruje tiskové PDF (název, diagramy akordů, text s akordy) a otevře náhled k tisku")
+        self.btn_print_pdf.clicked.connect(self._print_current_song)
+
         self.btn_delete_song = QPushButton("🗑️")
         self.btn_delete_song.setToolTip("Smazat písničku")
         self.btn_delete_song.setObjectName("DangerButton")
@@ -661,6 +666,7 @@ class SongBookPage(QWidget):
         row_top.addWidget(self.btn_edit)
         row_top.addWidget(self.btn_copy_song)
         row_top.addWidget(self.btn_export_txt)
+        row_top.addWidget(self.btn_print_pdf)
         row_top.addWidget(self.btn_delete_song)
         ctrl_vbox.addLayout(row_top)
 
@@ -1561,6 +1567,28 @@ class SongBookPage(QWidget):
         header = f"{self._current_song.title}" + (f" - {self._current_song.artist}" if self._current_song.artist else "")
         Path(target).write_text(f"{header}\n\n{plain}\n", encoding="utf-8")
         QMessageBox.information(self, "Export hotov", f"Písnička byla uložena do:\n{target}")
+
+    def _print_current_song(self) -> None:
+        if not self._current_song:
+            return
+        song = self._current_song
+        base_name = sanitize_filename(
+            f"{song.artist} - {song.title}" if song.artist else song.title
+        )
+        pdf_path = self.config.output_path / f"{base_name}.pdf"
+        try:
+            export_song_to_pdf(song, pdf_path, notation=self._notation)
+        except Exception as exc:
+            QMessageBox.critical(self, "Chyba přípravy tisku", f"Nepodařilo se vytvořit tiskové PDF:\n{exc}")
+            return
+
+        opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf_path.resolve())))
+        if not opened:
+            QMessageBox.information(
+                self,
+                "PDF připraveno k tisku",
+                f"Tiskové PDF bylo uloženo do:\n{pdf_path}",
+            )
 
     def _delete_current_song(self) -> None:
         if not self._current_song or self._current_song.id is None:

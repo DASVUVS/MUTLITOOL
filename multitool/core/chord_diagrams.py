@@ -219,31 +219,59 @@ def render_chord_diagram_pixmap(
     notation: str = "cz",
     width: int = 112,
     height: int = 132,
+    light_mode: bool = False,
 ) -> QPixmap:
-    """Render a crisp dark-mode guitar fretboard chord diagram onto a QPixmap."""
+    """Render a crisp dark-mode or print-friendly light-mode guitar fretboard chord diagram."""
     pix = QPixmap(width, height)
     pix.fill(Qt.GlobalColor.transparent)
+
+    if light_mode:
+        c_bg = QColor("#FFFFFF")
+        c_border = QColor("#CBD5E1")
+        c_title = QColor("#0369A1")
+        c_muted = QColor("#64748B")
+        c_nut = QColor("#0F172A")
+        c_fret = QColor("#94A3B8")
+        c_string = QColor("#475569")
+        c_fr_lbl = QColor("#334155")
+        c_dot = QColor("#0F172A")
+        c_dot_pen = QColor("#FFFFFF")
+        c_x = QColor("#DC2626")
+        c_o = QColor("#334155")
+    else:
+        c_bg = QColor("#181D2B")
+        c_border = QColor("#2E374D")
+        c_title = QColor("#38BDF8")
+        c_muted = QColor("#94A3B8")
+        c_nut = QColor("#E2E8F0")
+        c_fret = QColor("#3B4661")
+        c_string = QColor("#64748B")
+        c_fr_lbl = QColor("#CBD5E1")
+        c_dot = QColor("#38BDF8")
+        c_dot_pen = QColor("#0F1117")
+        c_x = QColor("#F87171")
+        c_o = QColor("#94A3B8")
 
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     # Card background
     bg_rect = QRectF(1, 1, width - 2, height - 2)
-    painter.setBrush(QColor("#181D2B"))
-    painter.setPen(QPen(QColor("#2E374D"), 1.2))
+    painter.setBrush(c_bg)
+    painter.setPen(QPen(c_border, 1.2))
     painter.drawRoundedRect(bg_rect, 10, 10)
 
     # Chord title
     title_font = QFont("Segoe UI", max(10, int(width * 0.105)), QFont.Weight.Bold)
     painter.setFont(title_font)
-    painter.setPen(QColor("#38BDF8"))
+    painter.setPen(c_title)
     painter.drawText(QRectF(4, 4, width - 8, 22), Qt.AlignmentFlag.AlignCenter, chord_name)
 
     voicing = get_guitar_voicing(chord_name, notation=notation)
     if voicing is None:
         muted_font = QFont("Segoe UI", 9)
         painter.setFont(muted_font)
-        painter.setPen(QColor("#94A3B8"))
+        painter.setPen(c_muted)
         painter.drawText(QRectF(8, 30, width - 16, height - 38), Qt.AlignmentFlag.AlignCenter, "Diagram\nnení k dispozici")
         painter.end()
         return pix
@@ -272,23 +300,23 @@ def render_chord_diagram_pixmap(
     for f in range(num_frets + 1):
         y = top_y + f * fret_step
         if f == 0 and base_fret == 1:
-            painter.setPen(QPen(QColor("#E2E8F0"), 3.0))
+            painter.setPen(QPen(c_nut, 3.0))
         else:
-            painter.setPen(QPen(QColor("#3B4661"), 1.1))
+            painter.setPen(QPen(c_fret, 1.1))
         painter.drawLine(int(left_margin), int(y), int(left_margin + grid_w), int(y))
 
     # Draw strings (vertical lines)
     for s in range(6):
         x = left_margin + s * str_step
         thickness = 1.6 - s * 0.12
-        painter.setPen(QPen(QColor("#64748B"), thickness))
+        painter.setPen(QPen(c_string, thickness))
         painter.drawLine(int(x), int(top_y), int(x), int(bottom_y))
 
     # Fret position label (e.g., "3fr") for barre chords
     if base_fret > 1:
         fr_font = QFont("Segoe UI", max(8, int(width * 0.075)), QFont.Weight.Bold)
         painter.setFont(fr_font)
-        painter.setPen(QColor("#CBD5E1"))
+        painter.setPen(c_fr_lbl)
         painter.drawText(
             QRectF(2, top_y - 2, left_margin - 5, fret_step + 4),
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
@@ -303,7 +331,7 @@ def render_chord_diagram_pixmap(
         dot_r = min(str_step, fret_step) * 0.34
         bx1 = left_margin + first_s * str_step - dot_r
         bx2 = left_margin + last_s * str_step + dot_r
-        painter.setBrush(QColor("#38BDF8"))
+        painter.setBrush(c_dot)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(QRectF(bx1, by - dot_r * 0.75, bx2 - bx1, dot_r * 1.5), dot_r * 0.75, dot_r * 0.75)
 
@@ -315,10 +343,10 @@ def render_chord_diagram_pixmap(
     for s, fret in enumerate(voicing):
         x = left_margin + s * str_step
         if fret < 0:
-            painter.setPen(QColor("#F87171"))
+            painter.setPen(c_x)
             painter.drawText(QRectF(x - 7, top_y - 17, 14, 15), Qt.AlignmentFlag.AlignCenter, "×")
         elif fret == 0:
-            painter.setPen(QPen(QColor("#94A3B8"), 1.5))
+            painter.setPen(QPen(c_o, 1.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             r = 4.2
             painter.drawEllipse(QRectF(x - r, top_y - 13, r * 2, r * 2))
@@ -326,8 +354,8 @@ def render_chord_diagram_pixmap(
             rel = fret - base_fret + 1
             if 1 <= rel <= num_frets:
                 y = top_y + (rel - 0.5) * fret_step
-                painter.setBrush(QColor("#38BDF8"))
-                painter.setPen(QPen(QColor("#0F1117"), 1.0))
+                painter.setBrush(c_dot)
+                painter.setPen(QPen(c_dot_pen, 1.0))
                 painter.drawEllipse(QRectF(x - dot_r, y - dot_r, dot_r * 2, dot_r * 2))
 
     painter.end()

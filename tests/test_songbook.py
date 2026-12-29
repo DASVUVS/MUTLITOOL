@@ -227,3 +227,43 @@ def test_songbook_smooth_autoscroll(tmp_path: Path) -> None:
         assert bar.value() >= 10
     page._stop_autoscroll()
 
+
+def test_songbook_print_pdf_and_sidebar_icons(tmp_path: Path) -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from multitool.core.songbook_pdf import build_song_print_html, export_song_to_pdf
+    from multitool.ui.main_window import load_menu_icon
+
+    _app = QApplication.instance() or QApplication([])
+
+    db = SongBookDB(tmp_path / "pdf.db")
+    song = db.add_song(
+        "Pohoda",
+        "Kabát",
+        "[Refrén]\n[C]Všechno je v [G]pohodě a [Ami]hraje se [F]dál",
+        key="C",
+        transpose_offset=2,
+    )
+
+    html_doc = build_song_print_html(song, notation="cz")
+    assert "Pohoda" in html_doc
+    assert "Kabát" in html_doc
+    assert "AKORDY V PÍSNIČCE" in html_doc
+    assert "data:image/png;base64," in html_doc
+    assert "▸ Refrén" in html_doc
+
+    pdf_out = export_song_to_pdf(song, tmp_path / "Kabát - Pohoda.pdf", notation="cz")
+    assert pdf_out.is_file()
+    header = pdf_out.read_bytes()[:5]
+    assert header == b"%PDF-"
+    assert pdf_out.stat().st_size > 2000
+
+    # Verify all 8 custom sidebar icons load cleanly
+    for key in ("converter", "downloader", "gif", "songbook", "library", "settings", "output", "update"):
+        ico = load_menu_icon(key)
+        assert ico is not None and not ico.isNull(), f"Missing or invalid sidebar icon: {key}"
+
+

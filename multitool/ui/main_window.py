@@ -494,7 +494,8 @@ class MainWindow(QMainWindow):
         custom_icon = load_menu_icon(icon_key)
         if custom_icon is not None:
             btn.setIcon(custom_icon)
-            btn.setIconSize(QSize(20, 20))
+            ico_px = 24 if collapsed else 22
+            btn.setIconSize(QSize(ico_px, ico_px))
             btn.setText("" if collapsed else f"  {label}")
         else:
             btn.setIcon(QIcon())
