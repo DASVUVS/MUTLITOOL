@@ -6,7 +6,7 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import quote_plus, unquote
 
-from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QElapsedTimer, QPoint, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QCursor, QGuiApplication, QWheelEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -17,8 +17,10 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -44,7 +46,7 @@ from multitool.core.songbook_chords import (
     render_chordpro_to_plain,
     transpose_chord,
 )
-from multitool.core.songbook_db import SongBookDB, SongRecord
+from multitool.core.songbook_db import FolderRecord, SongBookDB, SongRecord
 from multitool.core.songbook_scraper import (
     OnlineSongResult,
     download_song_chordpro,
@@ -239,6 +241,112 @@ class SongEditorDialog(QDialog):
         )
 
 
+class SongFoldersDialog(QDialog):
+    """Dialog for assigning a song to one or more custom folders (with inline folder creation)."""
+
+    def __init__(self, db: SongBookDB, song: SongRecord, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.song = song
+        self.setWindowTitle(f"Složky — {song.title}")
+        self.resize(400, 380)
+        self._checkboxes: dict[int, QCheckBox] = {}
+        self._selected_ids: set[int] = db.get_song_folder_ids(song.id) if song.id is not None else set()
+        self._setup_ui()
+
+    def _setup_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        hdr = QLabel(f"Zařadit písničku „{self.song.title}“ do složek:")
+        hdr.setWordWrap(True)
+        hdr.setStyleSheet("font-size: 13.5px; font-weight: 600; color: #F8FAFC;")
+        layout.addWidget(hdr)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setStyleSheet(
+            "QScrollArea { background-color: #131722; border: 1px solid #262E42; border-radius: 8px; }"
+        )
+        self.list_container = QWidget()
+        self.list_layout = QVBoxLayout(self.list_container)
+        self.list_layout.setContentsMargins(12, 10, 12, 10)
+        self.list_layout.setSpacing(8)
+        self.scroll.setWidget(self.list_container)
+        layout.addWidget(self.scroll, 1)
+
+        # Inline create new folder
+        new_row = QHBoxLayout()
+        new_row.setSpacing(8)
+        self.new_folder_input = QLineEdit()
+        self.new_folder_input.setPlaceholderText("Název nové složky (např. Táborák)…")
+        self.new_folder_input.returnPressed.connect(self._create_inline_folder)
+        btn_create = QPushButton("＋ Přidat")
+        btn_create.clicked.connect(self._create_inline_folder)
+        new_row.addWidget(self.new_folder_input, 1)
+        new_row.addWidget(btn_create)
+        layout.addLayout(new_row)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_cancel = QPushButton("Zrušit")
+        btn_cancel.clicked.connect(self.reject)
+        btn_save = QPushButton("💾 Uložit")
+        btn_save.setObjectName("PrimaryButton")
+        btn_save.clicked.connect(self.accept)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_save)
+        layout.addLayout(btn_row)
+
+        self._rebuild_list()
+
+    def _rebuild_list(self) -> None:
+        # Preserve current checkbox states before rebuilding
+        for fid, chk in self._checkboxes.items():
+            if chk.isChecked():
+                self._selected_ids.add(fid)
+            else:
+                self._selected_ids.discard(fid)
+        self._checkboxes.clear()
+
+        while self.list_layout.count():
+            item = self.list_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        folders = self.db.list_folders()
+        if not folders:
+            empty = QLabel("Zatím nemáte žádné vlastní složky.\nVytvořte si první složku níže.")
+            empty.setObjectName("MutedLabel")
+            empty.setWordWrap(True)
+            self.list_layout.addWidget(empty)
+        else:
+            for folder in folders:
+                chk = QCheckBox(f"📁  {folder.name}  ({folder.song_count})")
+                chk.setChecked(folder.id in self._selected_ids)
+                self._checkboxes[folder.id] = chk
+                self.list_layout.addWidget(chk)
+        self.list_layout.addStretch()
+
+    def _create_inline_folder(self) -> None:
+        name = self.new_folder_input.text().strip()
+        if not name:
+            return
+        try:
+            created = self.db.create_folder(name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Nelze vytvořit složku", str(exc))
+            return
+        self._selected_ids.add(created.id)
+        self.new_folder_input.clear()
+        self._rebuild_list()
+
+    def get_selected_folder_ids(self) -> list[int]:
+        return [fid for fid, chk in self._checkboxes.items() if chk.isChecked()]
+
+
 class SongBookPage(QWidget):
     """Miraf SongBook-inspired offline library + verified multi-site online search + chord transposer."""
 
@@ -252,6 +360,9 @@ class SongBookPage(QWidget):
         self.config = config
         self.db = db or SongBookDB()
         self._songs: list[SongRecord] = []
+        self._folders: list[FolderRecord] = []
+        self._song_folder_map: dict[int, list[int]] = {}
+        self._active_folder_id: int | None = None  # None = "Všechny"
         self._current_song: SongRecord | None = None
         self._font_size: int = 15
         self._notation: str = "cz"  # "cz" (H / Ami) or "intl" (B / Am)
@@ -259,12 +370,16 @@ class SongBookPage(QWidget):
         self._search_worker: SimpleWorkerThread | None = None
         self._download_worker: SimpleWorkerThread | None = None
 
-        # Autoscroller state
+        # Silky-smooth 60+ FPS time-delta Autoposun state
         self._autoscroll_active: bool = False
-        self._autoscroll_accum: float = 0.0
+        self._autoscroll_pos: float = 0.0
+        self._autoscroll_last_bar_val: int = 0
+        self._autoscroll_ramp_elapsed: float = 0.0
+        self._autoscroll_elapsed = QElapsedTimer()
         self._countdown_remaining: int = 0
         self._autoscroll_timer = QTimer(self)
-        self._autoscroll_timer.setInterval(40)  # 25 FPS silky-smooth scroll
+        self._autoscroll_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._autoscroll_timer.setInterval(12)  # ~83 Hz high-precision timer for jitter-free 1px steps
         self._autoscroll_timer.timeout.connect(self._on_autoscroll_tick)
         self._countdown_timer = QTimer(self)
         self._countdown_timer.setInterval(1000)
@@ -334,11 +449,53 @@ class SongBookPage(QWidget):
         self.sub_stack = QStackedWidget()
         root.addWidget(self.sub_stack, 1)
 
-        # --- Subtab 0: Offline Library (Miraf SongBook table) ---
+        # --- Subtab 0: Offline Library (Miraf SongBook table + Custom Folders) ---
         lib_widget = QWidget()
         lib_layout = QVBoxLayout(lib_widget)
         lib_layout.setContentsMargins(0, 0, 0, 0)
         lib_layout.setSpacing(10)
+
+        # Custom Folders bar (Všechny + user folders + New/Rename/Delete)
+        folder_bar_row = QHBoxLayout()
+        folder_bar_row.setSpacing(6)
+
+        self.folder_scroll = QScrollArea()
+        self.folder_scroll.setWidgetResizable(True)
+        self.folder_scroll.setFixedHeight(42)
+        self.folder_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.folder_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.folder_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.folder_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.folder_pills_container = QWidget()
+        self.folder_pills_container.setStyleSheet("background: transparent;")
+        self.folder_pills_layout = QHBoxLayout(self.folder_pills_container)
+        self.folder_pills_layout.setContentsMargins(0, 2, 0, 2)
+        self.folder_pills_layout.setSpacing(6)
+        self.folder_pills_layout.addStretch()
+        self.folder_scroll.setWidget(self.folder_pills_container)
+
+        self.btn_new_folder = QPushButton("＋ Nová složka")
+        self.btn_new_folder.setToolTip("Vytvořit vlastní složku pro písničky")
+        self.btn_new_folder.clicked.connect(self._create_folder_prompt)
+
+        self.btn_rename_folder = QPushButton("✏️")
+        self.btn_rename_folder.setFixedWidth(36)
+        self.btn_rename_folder.setToolTip("Přejmenovat vybranou složku")
+        self.btn_rename_folder.clicked.connect(self._rename_active_folder)
+        self.btn_rename_folder.setVisible(False)
+
+        self.btn_delete_folder = QPushButton("🗑️")
+        self.btn_delete_folder.setObjectName("DangerButton")
+        self.btn_delete_folder.setFixedWidth(36)
+        self.btn_delete_folder.setToolTip("Smazat vybranou složku (písničky zůstanou v knihovně)")
+        self.btn_delete_folder.clicked.connect(self._delete_active_folder)
+        self.btn_delete_folder.setVisible(False)
+
+        folder_bar_row.addWidget(self.folder_scroll, 1)
+        folder_bar_row.addWidget(self.btn_new_folder)
+        folder_bar_row.addWidget(self.btn_rename_folder)
+        folder_bar_row.addWidget(self.btn_delete_folder)
+        lib_layout.addLayout(folder_bar_row)
 
         filter_card = Card()
         f_layout = QHBoxLayout(filter_card)
@@ -363,17 +520,19 @@ class SongBookPage(QWidget):
         f_layout.addWidget(self.source_filter)
         lib_layout.addWidget(filter_card)
 
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, 6)
         self.table.setObjectName("LibraryTable")
-        self.table.setHorizontalHeaderLabels(["Název", "Interpret", "Tónina", "Zdroj", "Přidáno"])
+        self.table.setHorizontalHeaderLabels(["Název", "Interpret", "Složky", "Tónina", "Zdroj", "Přidáno"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
         self.table.setSortingEnabled(True)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_table_context_menu)
         self.table.cellClicked.connect(self._on_table_clicked)
-        self.table.cellDoubleClicked.connect(self._on_table_clicked)
+        self.table.cellDoubleClicked.connect(self._on_table_double_clicked)
 
         hdr = self.table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -381,6 +540,7 @@ class SongBookPage(QWidget):
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         lib_layout.addWidget(self.table, 1)
 
         self.lib_footer = QLabel("0 uložených písniček")
@@ -473,6 +633,10 @@ class SongBookPage(QWidget):
         self.btn_toggle_chords.setToolTip("Zobrazit / skrýt horní pruh s diagramy akordů")
         self.btn_toggle_chords.clicked.connect(self._toggle_chord_strip)
 
+        self.btn_song_folders = QPushButton("📁 Složky")
+        self.btn_song_folders.setToolTip("Zařadit písničku do vlastních složek")
+        self.btn_song_folders.clicked.connect(self._edit_current_song_folders)
+
         self.btn_edit = QPushButton("✏️ Upravit")
         self.btn_edit.clicked.connect(self._edit_current_song)
 
@@ -492,6 +656,7 @@ class SongBookPage(QWidget):
         row_top.addWidget(self.btn_youtube)
         row_top.addWidget(self.btn_source_url)
         row_top.addWidget(self.btn_toggle_chords)
+        row_top.addWidget(self.btn_song_folders)
         row_top.addStretch()
         row_top.addWidget(self.btn_edit)
         row_top.addWidget(self.btn_copy_song)
@@ -679,8 +844,110 @@ class SongBookPage(QWidget):
 
     def refresh_library(self) -> None:
         self._songs = self.db.list_songs()
+        self._folders = self.db.list_folders()
+        self._song_folder_map = self.db.get_all_song_folder_map()
+        valid_folder_ids = {f.id for f in self._folders}
+        if self._active_folder_id is not None and self._active_folder_id not in valid_folder_ids:
+            self._active_folder_id = None
+        self._rebuild_folder_pills()
         self._rebuild_filter_combos()
         self._render_library_table()
+
+    def _rebuild_folder_pills(self) -> None:
+        while self.folder_pills_layout.count() > 1:
+            item = self.folder_pills_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        def _make_pill(label: str, folder_id: int | None) -> QPushButton:
+            btn = QPushButton(label)
+            btn.setObjectName("SegmentButton")
+            is_sel = self._active_folder_id == folder_id
+            btn.setProperty("selected", "true" if is_sel else "false")
+            btn.clicked.connect(lambda _c=False, fid=folder_id: self._select_folder(fid))
+            return btn
+
+        all_btn = _make_pill(f"📚 Všechny ({len(self._songs)})", None)
+        self.folder_pills_layout.insertWidget(self.folder_pills_layout.count() - 1, all_btn)
+
+        for folder in self._folders:
+            pill = _make_pill(f"📁 {folder.name} ({folder.song_count})", folder.id)
+            self.folder_pills_layout.insertWidget(self.folder_pills_layout.count() - 1, pill)
+
+        has_custom = self._active_folder_id is not None
+        self.btn_rename_folder.setVisible(has_custom)
+        self.btn_delete_folder.setVisible(has_custom)
+
+    def _select_folder(self, folder_id: int | None) -> None:
+        self._active_folder_id = folder_id
+        self._rebuild_folder_pills()
+        self._render_library_table()
+
+    def _create_folder_prompt(self) -> None:
+        name, ok = QInputDialog.getText(
+            self,
+            "Nová složka",
+            "Zadejte název nové složky (např. Táborák, Rock, Oblíbené):",
+        )
+        if not ok or not name.strip():
+            return
+        try:
+            created = self.db.create_folder(name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Nelze vytvořit složku", str(exc))
+            return
+        self._active_folder_id = created.id
+        self.refresh_library()
+
+    def _rename_active_folder(self) -> None:
+        if self._active_folder_id is None:
+            return
+        cur_folder = next((f for f in self._folders if f.id == self._active_folder_id), None)
+        if not cur_folder:
+            return
+        new_name, ok = QInputDialog.getText(
+            self,
+            "Přejmenovat složku",
+            "Nový název složky:",
+            text=cur_folder.name,
+        )
+        if not ok or not new_name.strip():
+            return
+        try:
+            self.db.rename_folder(cur_folder.id, new_name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Nelze přejmenovat složku", str(exc))
+            return
+        self.refresh_library()
+
+    def _delete_active_folder(self) -> None:
+        if self._active_folder_id is None:
+            return
+        cur_folder = next((f for f in self._folders if f.id == self._active_folder_id), None)
+        if not cur_folder:
+            return
+        confirm = QMessageBox.question(
+            self,
+            "Smazat složku",
+            f"Opravdu chcete smazat složku „{cur_folder.name}“?\n\n"
+            "Písničky uvnitř zůstanou bezpečně uložené v knihovně (Všechny).",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if confirm == QMessageBox.StandardButton.Yes:
+            self.db.delete_folder(cur_folder.id)
+            self._active_folder_id = None
+            self.refresh_library()
+
+    def _open_song_folders_dialog(self, song: SongRecord) -> None:
+        if song.id is None:
+            return
+        dlg = SongFoldersDialog(self.db, song, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.db.set_song_folders(song.id, dlg.get_selected_folder_ids())
+            self.refresh_library()
+            if self._current_song and self._current_song.id == song.id:
+                self._update_detail_folders_button()
 
     def _rebuild_filter_combos(self) -> None:
         cur_key = str(self.key_filter.currentData() or "all")
@@ -711,9 +978,13 @@ class SongBookPage(QWidget):
         q = self.lib_search.text().strip().lower()
         kf = str(self.key_filter.currentData() or "all")
         sf = str(self.source_filter.currentData() or "all")
+        folder_names_by_id = {f.id: f.name for f in self._folders}
 
         filtered = []
         for s in self._songs:
+            s_folders = self._song_folder_map.get(s.id or -1, [])
+            if self._active_folder_id is not None and self._active_folder_id not in s_folders:
+                continue
             if kf != "all" and s.key != kf:
                 continue
             if sf != "all" and s.source != sf:
@@ -728,6 +999,12 @@ class SongBookPage(QWidget):
             it_title = QTableWidgetItem(f"🎵  {song.title}")
             it_title.setData(Qt.ItemDataRole.UserRole, song.id)
             it_artist = QTableWidgetItem(song.artist or "—")
+
+            f_ids = self._song_folder_map.get(song.id or -1, [])
+            f_names = [folder_names_by_id[fid] for fid in f_ids if fid in folder_names_by_id]
+            it_folders = QTableWidgetItem("📁 " + ", ".join(f_names) if f_names else "＋ Zařadit")
+            it_folders.setToolTip("Kliknutím zařadíte písničku do složek")
+
             it_key = QTableWidgetItem(song.key or "—")
             it_key.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             it_source = QTableWidgetItem(song.source)
@@ -735,23 +1012,83 @@ class SongBookPage(QWidget):
 
             self.table.setItem(row, 0, it_title)
             self.table.setItem(row, 1, it_artist)
-            self.table.setItem(row, 2, it_key)
-            self.table.setItem(row, 3, it_source)
-            self.table.setItem(row, 4, it_date)
+            self.table.setItem(row, 2, it_folders)
+            self.table.setItem(row, 3, it_key)
+            self.table.setItem(row, 4, it_source)
+            self.table.setItem(row, 5, it_date)
             self.table.setRowHeight(row, 36)
 
         self.table.setSortingEnabled(True)
-        self.lib_footer.setText(f"Zobrazeno {len(filtered)} z {len(self._songs)} uložených písniček")
+        if self._active_folder_id is not None:
+            fname = folder_names_by_id.get(self._active_folder_id, "")
+            self.lib_footer.setText(
+                f"Složka „{fname}“: zobrazeno {len(filtered)} písniček (celkem v knihovně {len(self._songs)})"
+            )
+        else:
+            self.lib_footer.setText(f"Zobrazeno {len(filtered)} z {len(self._songs)} uložených písniček")
 
-    def _on_table_clicked(self, row: int, _col: int) -> None:
+    def _get_song_at_row(self, row: int) -> SongRecord | None:
         item = self.table.item(row, 0)
         if not item:
-            return
+            return None
         song_id = item.data(Qt.ItemDataRole.UserRole)
-        if song_id is not None:
-            song = self.db.get_song(int(song_id))
-            if song:
-                self.open_song(song)
+        if song_id is None:
+            return None
+        return self.db.get_song(int(song_id))
+
+    def _on_table_clicked(self, row: int, col: int) -> None:
+        song = self._get_song_at_row(row)
+        if not song:
+            return
+        if col == 2:
+            self._open_song_folders_dialog(song)
+            return
+        self.open_song(song)
+
+    def _on_table_double_clicked(self, row: int, col: int) -> None:
+        if col == 2:
+            return
+        song = self._get_song_at_row(row)
+        if song:
+            self.open_song(song)
+
+    def _on_table_context_menu(self, pos: QPoint) -> None:
+        row = self.table.rowAt(pos.y())
+        if row < 0:
+            return
+        song = self._get_song_at_row(row)
+        if not song or song.id is None:
+            return
+
+        menu = QMenu(self)
+        act_open = menu.addAction("📖 Otevřít písničku")
+        act_folders = menu.addAction("📁 Zařadit do složek…")
+        act_remove_from_folder = None
+        if self._active_folder_id is not None:
+            cur_f = next((f for f in self._folders if f.id == self._active_folder_id), None)
+            fname = cur_f.name if cur_f else "této složky"
+            act_remove_from_folder = menu.addAction(f"➖ Odebrat ze složky „{fname}“")
+        menu.addSeparator()
+        act_delete = menu.addAction("🗑️ Smazat písničku")
+
+        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if chosen == act_open:
+            self.open_song(song)
+        elif chosen == act_folders:
+            self._open_song_folders_dialog(song)
+        elif act_remove_from_folder is not None and chosen == act_remove_from_folder:
+            self.db.remove_song_from_folder(song.id, self._active_folder_id)
+            self.refresh_library()
+        elif chosen == act_delete:
+            confirm = QMessageBox.question(
+                self,
+                "Smazat písničku",
+                f"Opravdu chcete smazat písničku „{song.title}“ ze Zpěvníku?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if confirm == QMessageBox.StandardButton.Yes:
+                self.db.delete_song(song.id)
+                self.refresh_library()
 
     # ------------------------------------------------------------------
     # Manual Add & Import
@@ -761,6 +1098,8 @@ class SongBookPage(QWidget):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             title, artist, key, content = dlg.get_values()
             saved = self.db.add_song(title=title, artist=artist, content=content, key=key, source="Ruční")
+            if self._active_folder_id is not None and saved.id is not None:
+                self.db.add_song_to_folder(saved.id, self._active_folder_id)
             self.refresh_library()
             self.open_song(saved)
 
@@ -775,6 +1114,8 @@ class SongBookPage(QWidget):
             return
         try:
             saved = self.db.import_text_file(file_path)
+            if self._active_folder_id is not None and saved.id is not None:
+                self.db.add_song_to_folder(saved.id, self._active_folder_id)
             self.refresh_library()
             self.open_song(saved)
         except Exception as exc:
@@ -904,6 +1245,8 @@ class SongBookPage(QWidget):
                     source=hit.source,
                     source_url=hit.url,
                 )
+                if self._active_folder_id is not None and saved.id is not None:
+                    self.db.add_song_to_folder(saved.id, self._active_folder_id)
                 self.refresh_library()
                 self.online_status.setText(f"✅ Uloženo do knihovny: {saved.title} (tónina {saved.key})")
                 self.open_song(saved)
@@ -936,6 +1279,20 @@ class SongBookPage(QWidget):
         self.main_stack.setCurrentIndex(0)
         self._switch_subtab(0)
         self.refresh_library()
+
+    def _edit_current_song_folders(self) -> None:
+        if self._current_song:
+            self._open_song_folders_dialog(self._current_song)
+
+    def _update_detail_folders_button(self) -> None:
+        if not self._current_song or self._current_song.id is None:
+            self.btn_song_folders.setText("📁 Složky")
+            return
+        f_ids = self.db.get_song_folder_ids(self._current_song.id)
+        if f_ids:
+            self.btn_song_folders.setText(f"📁 Složky ({len(f_ids)})")
+        else:
+            self.btn_song_folders.setText("📁 Složky")
 
     def _render_chord_strip(self, song: SongRecord) -> None:
         while self.chord_strip_layout.count() > 1:
@@ -991,7 +1348,8 @@ class SongBookPage(QWidget):
 
     def _scroll_to_top(self) -> None:
         self.song_viewer.verticalScrollBar().setValue(0)
-        self._autoscroll_accum = 0.0
+        self._autoscroll_pos = 0.0
+        self._autoscroll_last_bar_val = 0
 
     def _toggle_autoscroll(self) -> None:
         if self._autoscroll_active or self._countdown_timer.isActive():
@@ -1015,8 +1373,12 @@ class SongBookPage(QWidget):
             self.btn_autoscroll.setText(f"⏳ Start za {self._countdown_remaining} s…")
 
     def _start_autoscroll_now(self) -> None:
+        bar = self.song_viewer.verticalScrollBar()
         self._autoscroll_active = True
-        self._autoscroll_accum = 0.0
+        self._autoscroll_pos = float(bar.value())
+        self._autoscroll_last_bar_val = bar.value()
+        self._autoscroll_ramp_elapsed = 0.0
+        self._autoscroll_elapsed.restart()
         self.btn_autoscroll.setText("⏸ Pauza")
         self._autoscroll_timer.start()
 
@@ -1029,22 +1391,47 @@ class SongBookPage(QWidget):
 
     def _on_manual_scroll(self) -> None:
         self._chord_popup.hide()
+        bar = self.song_viewer.verticalScrollBar()
+        self._autoscroll_pos = float(bar.value())
+        self._autoscroll_last_bar_val = bar.value()
         if self._autoscroll_active and self.chk_pause_on_wheel.isChecked():
             self._stop_autoscroll()
 
+    @staticmethod
+    def autoscroll_px_per_sec(speed: int) -> float:
+        """Smooth perceptual speed curve: 8 px/s (speed 1) up to ~121 px/s (speed 20)."""
+        s = max(1, min(20, int(speed)))
+        return 8.0 + (s - 1) * 3.5 + ((s - 1) ** 2) * 0.13
+
     def _on_autoscroll_tick(self) -> None:
         bar = self.song_viewer.verticalScrollBar()
-        if bar.value() >= bar.maximum():
+        cur_val = bar.value()
+        if cur_val >= bar.maximum():
             if self.chk_stop_at_end.isChecked():
                 self._stop_autoscroll()
             return
-        # Speed 1..20 -> ~8 px/s (very slow ballad) up to ~115 px/s (fast rock)
-        px_per_tick = 0.32 + (self.speed_slider.value() - 1) * 0.23
-        self._autoscroll_accum += px_per_tick
-        if self._autoscroll_accum >= 1.0:
-            step = int(self._autoscroll_accum)
-            self._autoscroll_accum -= step
-            bar.setValue(min(bar.maximum(), bar.value() + step))
+
+        # Re-sync if user manually dragged the scrollbar thumb
+        if abs(cur_val - self._autoscroll_last_bar_val) > 2:
+            self._autoscroll_pos = float(cur_val)
+            self._autoscroll_last_bar_val = cur_val
+
+        dt = self._autoscroll_elapsed.nsecsElapsed() / 1_000_000_000.0
+        self._autoscroll_elapsed.restart()
+        # Clamp dt to prevent sudden jumps after window minimize/stall
+        dt = min(max(dt, 0.001), 0.05)
+
+        # Gentle 0.45s ease-in ramp so starting autoposun glides instead of snapping
+        self._autoscroll_ramp_elapsed += dt
+        ramp = min(1.0, self._autoscroll_ramp_elapsed / 0.45)
+        ease = ramp * (2.0 - ramp)  # quadratic ease-out ramp
+
+        px_per_sec = self.autoscroll_px_per_sec(self.speed_slider.value())
+        self._autoscroll_pos += px_per_sec * dt * ease
+        target_val = min(bar.maximum(), int(round(self._autoscroll_pos)))
+        if target_val != cur_val:
+            bar.setValue(target_val)
+            self._autoscroll_last_bar_val = target_val
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._stop_autoscroll()
@@ -1062,6 +1449,7 @@ class SongBookPage(QWidget):
         self.btn_source_url.setVisible(has_source_url)
         if has_source_url:
             self.btn_source_url.setToolTip(f"Otevřít zdrojovou stránku ({song.source or song.source_url})")
+        self._update_detail_folders_button()
 
         offset = song.transpose_offset
         sign = f"+{offset}" if offset > 0 else str(offset)

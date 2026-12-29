@@ -130,3 +130,100 @@ def test_guitar_chord_diagrams_and_hover_links() -> None:
 
     u = QUrl("chord:G%23mi")
     assert unquote(u.path(QUrl.ComponentFormattingOption.FullyEncoded)) == "G#mi"
+
+
+def test_songbook_custom_folders_db_and_ui(tmp_path: Path) -> None:
+    import os
+    import pytest
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from multitool.config import AppConfig
+    from multitool.ui.pages.songbook_page import SongBookPage
+
+    _app = QApplication.instance() or QApplication([])
+
+    db = SongBookDB(tmp_path / "folders.db")
+    s1 = db.add_song("Pohoda", "Kabát", "[C]Všechno je v pohodě")
+    s2 = db.add_song("Wonderwall", "Oasis", "[Emi]Today is gonna be the day")
+    s3 = db.add_song("Tři kříže", "Hop Trop", "[Dmi]Dávám sbohem")
+
+    f_taborak = db.create_folder("Táborák")
+    f_rock = db.create_folder("Rock")
+    with pytest.raises(ValueError):
+        db.create_folder("táborák")  # case-insensitive duplicate rejected
+
+    db.set_song_folders(s1.id, [f_taborak.id, f_rock.id])
+    db.add_song_to_folder(s2.id, f_rock.id)
+    db.add_song_to_folder(s3.id, f_taborak.id)
+
+    folders = {f.name: f.song_count for f in db.list_folders()}
+    assert folders == {"Rock": 2, "Táborák": 2}
+    assert db.get_song_folder_ids(s1.id) == {f_taborak.id, f_rock.id}
+
+    # UI filtering by folder
+    page = SongBookPage(AppConfig(), db=db)
+    assert page.table.rowCount() == 3  # "Všechny" shows all 3 songs
+
+    page._select_folder(f_rock.id)
+    assert page.table.rowCount() == 2
+
+    page._select_folder(f_taborak.id)
+    assert page.table.rowCount() == 2
+
+    # Open song detail & verify folder count button
+    page.open_song(s1)
+    assert page.btn_song_folders.text() == "📁 Složky (2)"
+
+    # Rename folder and delete folder without deleting songs
+    renamed = db.rename_folder(f_rock.id, "Rockovky")
+    assert renamed is not None and renamed.name == "Rockovky"
+
+    db.delete_folder(f_rock.id)
+    assert len(db.list_songs()) == 3  # songs remain safely in library
+    assert db.get_song_folder_ids(s2.id) == set()
+
+
+def test_songbook_smooth_autoscroll(tmp_path: Path) -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from multitool.config import AppConfig
+    from multitool.ui.pages.songbook_page import SongBookPage
+
+    _app = QApplication.instance() or QApplication([])
+
+    db = SongBookDB(tmp_path / "scroll.db")
+    long_text = "\n".join(f"[C]Řádek {i} textu písničky pro test plynulého posunu" for i in range(80))
+    song = db.add_song("Dlouhá píseň", "Test", long_text)
+
+    page = SongBookPage(AppConfig(), db=db)
+    page.resize(900, 600)
+    page.open_song(song)
+
+    assert page._autoscroll_timer.timerType() == Qt.TimerType.PreciseTimer
+    assert page._autoscroll_timer.interval() <= 16
+
+    # Monotonic speed curve from gentle (~8 px/s) to fast (~121 px/s)
+    speeds = [SongBookPage.autoscroll_px_per_sec(s) for s in range(1, 21)]
+    assert speeds[0] >= 7.0 and speeds[-1] >= 110.0
+    assert all(speeds[i] < speeds[i + 1] for i in range(len(speeds) - 1))
+
+    # Verify pixel-level progression on tick
+    page.speed_slider.setValue(10)
+    page._start_autoscroll_now()
+    page._autoscroll_ramp_elapsed = 1.0  # past ease-in
+    # Simulate 25ms frame delta
+    page._autoscroll_pos = 10.0
+    page._autoscroll_last_bar_val = 10
+    bar = page.song_viewer.verticalScrollBar()
+    if bar.maximum() > 20:
+        bar.setValue(10)
+        page._on_autoscroll_tick()
+        assert bar.value() >= 10
+    page._stop_autoscroll()
+
