@@ -425,42 +425,85 @@ def update_yt_dlp_package(status_cb: StatusCallback | None = None) -> tuple[bool
         return False, f"Chyba při aktualizaci yt-dlp: {exc}"
 
 
+PYINSTALLER_ENV_VARS = (
+    "_MEIPASS",
+    "_MEIPASS2",
+    "_PYI_ARCHIVE_FILE",
+    "_PYI_APPLICATION_HOME_DIR",
+    "_PYI_PARENT_PROCESS_LEVEL",
+    "_PYI_SPLASH_IPC",
+    "TCL_LIBRARY",
+    "TK_LIBRARY",
+    "LD_LIBRARY_PATH",
+)
+
+
+def clean_pyinstaller_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of the environment with all PyInstaller runtime variables removed.
+
+    Prevents a restarted onefile .exe from looking for python312.dll inside the
+    old process's deleted Temp\\_MEI... directory.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    old_meipass = env.get("_MEIPASS") or env.get("_MEIPASS2") or ""
+    for var in PYINSTALLER_ENV_VARS:
+        env.pop(var, None)
+
+    # Also strip any _MEI temp entries from PATH
+    path_key = next((k for k in env if k.upper() == "PATH"), None)
+    if path_key and env[path_key]:
+        sep = os.pathsep
+        parts = env[path_key].split(sep)
+        cleaned_parts = [
+            p for p in parts
+            if (not old_meipass or os.path.normcase(p.rstrip("\\/")) != os.path.normcase(old_meipass.rstrip("\\/")))
+            and "_MEI" not in Path(p).name.upper()
+        ]
+        env[path_key] = sep.join(cleaned_parts)
+    return env
+
+
 def build_windows_exe_updater_script(
     current_exe: Path,
     downloaded_exe: Path,
     pid: int,
     tmp_dir: Path,
 ) -> str:
-    """Generate a resilient Windows .bat script that swaps MultiTool.exe and restarts it."""
+    """Generate a resilient Windows .bat script that clears PyInstaller env, swaps MultiTool.exe, and restarts cleanly."""
+    target_dir = current_exe.parent
+    clear_lines = "".join(f'set "{var}="\r\n' for var in PYINSTALLER_ENV_VARS)
     return (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
         "setlocal\r\n"
-        f"set \"TARGET={current_exe}\"\r\n"
-        f"set \"NEWFILE={downloaded_exe}\"\r\n"
-        f"set \"TMPDIR={tmp_dir}\"\r\n"
-        f"set \"OLDPID={pid}\"\r\n"
-        "set /a TRIES=0\r\n"
-        ":wait_exit\r\n"
-        "tasklist /FI \"PID eq %OLDPID%\" 2>NUL | find /I \"%OLDPID%\" >NUL\r\n"
-        "if not errorlevel 1 (\r\n"
-        "  timeout /t 1 /nobreak >NUL\r\n"
-        "  set /a TRIES+=1\r\n"
-        "  if %TRIES% LSS 30 goto wait_exit\r\n"
-        ")\r\n"
-        "set /a SWAP_TRIES=0\r\n"
-        ":swap_file\r\n"
-        "move /Y \"%NEWFILE%\" \"%TARGET%\" >NUL 2>&1\r\n"
-        "if errorlevel 1 (\r\n"
-        "  timeout /t 1 /nobreak >NUL\r\n"
-        "  set /a SWAP_TRIES+=1\r\n"
-        "  if %SWAP_TRIES% LSS 15 goto swap_file\r\n"
-        "  copy /Y \"%NEWFILE%\" \"%TARGET%\" >NUL 2>&1\r\n"
-        ")\r\n"
-        "start \"\" \"%TARGET%\"\r\n"
-        "timeout /t 2 /nobreak >NUL\r\n"
-        "rmdir /S /Q \"%TMPDIR%\" >NUL 2>&1\r\n"
-        "del \"%~f0\" >NUL 2>&1\r\n"
+        + clear_lines
+        + f'set "TARGET={current_exe}"\r\n'
+        + f'set "TARGET_DIR={target_dir}"\r\n'
+        + f'set "NEWFILE={downloaded_exe}"\r\n'
+        + f'set "TMPDIR={tmp_dir}"\r\n'
+        + f'set "OLDPID={pid}"\r\n'
+        + "set /a TRIES=0\r\n"
+        + ":wait_exit\r\n"
+        + 'tasklist /FI "PID eq %OLDPID%" 2>NUL | find /I "%OLDPID%" >NUL\r\n'
+        + "if not errorlevel 1 (\r\n"
+        + "  timeout /t 1 /nobreak >NUL\r\n"
+        + "  set /a TRIES+=1\r\n"
+        + "  if %TRIES% LSS 30 goto wait_exit\r\n"
+        + ")\r\n"
+        + "timeout /t 2 /nobreak >NUL\r\n"
+        + "set /a SWAP_TRIES=0\r\n"
+        + ":swap_file\r\n"
+        + 'move /Y "%NEWFILE%" "%TARGET%" >NUL 2>&1\r\n'
+        + "if errorlevel 1 (\r\n"
+        + "  timeout /t 1 /nobreak >NUL\r\n"
+        + "  set /a SWAP_TRIES+=1\r\n"
+        + "  if %SWAP_TRIES% LSS 20 goto swap_file\r\n"
+        + '  copy /Y "%NEWFILE%" "%TARGET%" >NUL 2>&1\r\n'
+        + ")\r\n"
+        + 'start "" /D "%TARGET_DIR%" "%TARGET%"\r\n'
+        + "timeout /t 2 /nobreak >NUL\r\n"
+        + 'rmdir /S /Q "%TMPDIR%" >NUL 2>&1\r\n'
+        + 'del "%~f0" >NUL 2>&1\r\n'
     )
 
 
@@ -528,7 +571,9 @@ def apply_update(
             _emit(100.0, "Spouštím výměnu souboru a restart…")
             subprocess.Popen(
                 ["cmd", "/c", str(bat_path)],
+                env=clean_pyinstaller_env(),
                 creationflags=get_subprocess_flags(),
+                close_fds=True,
             )
             return UpdateApplyResult(
                 success=True,
@@ -633,8 +678,9 @@ def apply_update(
 
 def relaunch_application() -> None:
     """Spawn a fresh instance of the application before exiting the current one."""
+    clean_env = clean_pyinstaller_env()
     if is_frozen_exe():
-        subprocess.Popen([sys.executable, *sys.argv[1:]])
+        subprocess.Popen([sys.executable, *sys.argv[1:]], env=clean_env, close_fds=True)
     else:
         script = str(get_app_root() / "main.py")
-        subprocess.Popen([sys.executable, script, *sys.argv[1:]], cwd=str(get_app_root()))
+        subprocess.Popen([sys.executable, script, *sys.argv[1:]], cwd=str(get_app_root()), env=clean_env)

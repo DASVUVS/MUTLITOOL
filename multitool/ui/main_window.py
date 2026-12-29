@@ -307,7 +307,7 @@ class MainWindow(QMainWindow):
         sb_layout.addWidget(btn_output)
 
         # Prominent 1-Click Update Button
-        self.btn_update = QPushButton("🔄 Update")
+        self.btn_update = QPushButton("🔄 Aktualizace")
         self.btn_update.setObjectName("UpdateButton")
         self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_update.setToolTip("Zkontrolovat a jedním kliknutím aktualizovat aplikaci z GitHubu")
@@ -352,7 +352,7 @@ class MainWindow(QMainWindow):
     def _on_bg_update_checked(self, result: UpdateCheckResult) -> None:
         self._cached_update_check = result
         if result.has_update:
-            self.btn_update.setText("🚀 Update k dispozici!")
+            self.btn_update.setText("🚀 Nová aktualizace!")
             self.btn_update.setProperty("available", "true")
             self.btn_update.style().unpolish(self.btn_update)
             self.btn_update.style().polish(self.btn_update)

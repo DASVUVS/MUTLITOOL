@@ -61,7 +61,25 @@ def test_updater_version_and_commit_comparison() -> None:
     assert _is_commit_newer("dev", "def5678") is True
 
 
-def test_windows_exe_updater_bat_script_structure() -> None:
+def test_clean_pyinstaller_env_and_bat_script() -> None:
+    dirty = {
+        "_MEIPASS": r"C:\Users\Test\AppData\Local\Temp\_MEI123456",
+        "_MEIPASS2": r"C:\Users\Test\AppData\Local\Temp\_MEI123456",
+        "_PYI_ARCHIVE_FILE": r"C:\Users\Test\Downloads\MultiTool.exe",
+        "_PYI_APPLICATION_HOME_DIR": r"C:\Users\Test\AppData\Local\Temp\_MEI123456",
+        "_PYI_PARENT_PROCESS_LEVEL": "1",
+        "_PYI_SPLASH_IPC": "1234",
+        "TCL_LIBRARY": r"C:\Temp\_MEI123456\tcl",
+        "TK_LIBRARY": r"C:\Temp\_MEI123456\tk",
+        "PATH": r"C:\Users\Test\AppData\Local\Temp\_MEI123456;C:\Windows\System32",
+        "KEEP_ME": "yes",
+    }
+    cleaned = updater.clean_pyinstaller_env(dirty)
+    for var in updater.PYINSTALLER_ENV_VARS:
+        assert var not in cleaned
+    assert "_MEI123456" not in cleaned["PATH"]
+    assert cleaned["KEEP_ME"] == "yes"
+
     script = build_windows_exe_updater_script(
         current_exe=Path("C:/Apps/MultiTool.exe"),
         downloaded_exe=Path("C:/Temp/MultiTool_new.exe"),
@@ -69,9 +87,46 @@ def test_windows_exe_updater_bat_script_structure() -> None:
         tmp_dir=Path("C:/Temp/update_1"),
     )
     assert "12345" in script
+    assert 'set "_MEIPASS="' in script
+    assert 'set "_PYI_ARCHIVE_FILE="' in script
+    assert "timeout /t 2 /nobreak" in script
     assert 'move /Y "%NEWFILE%" "%TARGET%"' in script
-    assert 'start "" "%TARGET%"' in script
+    assert 'start "" /D "%TARGET_DIR%" "%TARGET%"' in script
     assert 'del "%~f0"' in script
+
+
+def test_single_pass_webm_with_special_chars_to_mp3(tmp_path: Path) -> None:
+    import subprocess
+    from multitool.core.downloader import _collect_existing_paths, _transcode_audio_single_pass
+    from multitool.utils.ffmpeg_helper import probe_media, require_ffmpeg
+
+    ffmpeg = require_ffmpeg()
+    webm = tmp_path / "Grafix - Drift Away (ft. WHAT EVA) [TuI1TqtYbqc].webm"
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=0.8",
+            "-c:a", "libopus",
+            str(webm),
+        ],
+        check=True,
+    )
+
+    # _collect_existing_paths ignores deleted/missing paths and returns real existing file
+    ghost = tmp_path / "deleted.webm"
+    info = {"requested_downloads": [{"filepath": str(ghost)}, {"filepath": str(webm)}]}
+    found = _collect_existing_paths(info, [ghost])
+    assert found == [webm]
+
+    out_dir = tmp_path / "out"
+    mp3 = _transcode_audio_single_pass(webm, out_dir, "mp3", "192", ffmpeg)
+    assert mp3.is_file()
+    assert mp3.suffix == ".mp3"
+    assert mp3.name.startswith("Grafix - Drift Away (ft. WHAT EVA) [TuI1TqtYbqc]")
+    # Verify ID3v2.3 header (b"ID3\x03") for Windows Media Player compatibility
+    assert mp3.read_bytes()[:4] == b"ID3\x03"
+    media = probe_media(mp3, ffmpeg)
+    assert media.has_audio is True
 
 
 def test_frozen_exe_check_uses_github_release_latest_not_git() -> None:

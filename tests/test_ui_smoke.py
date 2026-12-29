@@ -67,6 +67,6 @@ def test_main_window_and_pages_smoke(tmp_path: Path) -> None:
     assert win.brand_icon_lbl.pixmap() is not None and not win.brand_icon_lbl.pixmap().isNull()
 
     # Update button exists
-    assert win.btn_update.text() == "🔄 Update"
+    assert win.btn_update.text() == "🔄 Aktualizace"
 
     win.close()
