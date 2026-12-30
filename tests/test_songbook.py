@@ -313,5 +313,28 @@ def test_scraper_preserves_inline_chord_alignment() -> None:
     sup_raw = _extract_song_element_text(sup_soup.find("div"))
     assert "[Ami]text" in sup_raw and "[G]konec" in sup_raw and "\nDalší [C]řádek" in sup_raw
 
+    # Verify akordy.kytary.cz smartchordsheet parser extracts syllable-exact ChordPro
+    from multitool.core.songbook_scraper import _extract_akordy_kytary_sheet
+
+    kytary_html = (
+        '<div id="snippet--sheetContent">'
+        '<div class="scs-section">'
+        '<div><span class="scs-chord"><span class="scs-chord-label"><span class="scs-chk">G#</span><span class="scs-chv">m</span></span></span>Jenom se '
+        '<span class="scs-chord"><span class="scs-chord-label"><span class="scs-chk">C#</span><span class="scs-chv">m</span></span></span>ptej<br/></div>'
+        '</div></div>'
+    )
+    kytary_cp = _extract_akordy_kytary_sheet(BeautifulSoup(kytary_html, "html.parser"))
+    assert "[G#m]Jenom se [C#m]ptej" in kytary_cp
+
+    # Verify Czech typography binds single-letter prepositions/conjunctions and keeps word spaces breakable
+    from multitool.core.songbook_pdf import format_czech_typography_html
+
+    typo = format_czech_typography_html("Jdu k vodě a v lese s kamarádem")
+    assert "k&nbsp;vodě" in typo
+    assert "a&nbsp;v&nbsp;lese" in typo
+    assert "s&nbsp;kamarádem" in typo
+    assert "Jdu k&nbsp;vodě" in typo  # normal space before 'k' stays breakable
+
+
 
 

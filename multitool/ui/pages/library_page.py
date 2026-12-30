@@ -13,6 +13,7 @@ from PySide6.QtGui import QCursor, QImage, QMovie, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -496,6 +497,8 @@ class LibraryCard(QFrame):
 class LibraryPage(QWidget):
     """Modern dark-mode Library / File Explorer for the output directory."""
 
+    output_dir_changed = Signal(str)
+
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.config = config
@@ -527,7 +530,7 @@ class LibraryPage(QWidget):
         title_col.setSpacing(2)
         title = QLabel("Knihovna")
         title.setObjectName("PageTitle")
-        self.subtitle_lbl = QLabel("Přehled všech stažených a převedených souborů.")
+        self.subtitle_lbl = QLabel(f"Složka výstupů: {self.config.output_dir}")
         self.subtitle_lbl.setObjectName("PageSubtitle")
         title_col.addWidget(title)
         title_col.addWidget(self.subtitle_lbl)
@@ -535,11 +538,16 @@ class LibraryPage(QWidget):
         self.btn_refresh = QPushButton("🔄 Obnovit")
         self.btn_refresh.clicked.connect(self.refresh)
 
+        self.btn_change_folder = QPushButton("📂 Změnit složku")
+        self.btn_change_folder.setToolTip("Vybrat vlastní složku, kam se ukládají všechny výstupy z aplikace")
+        self.btn_change_folder.clicked.connect(self._change_output_folder)
+
         self.btn_open_folder = QPushButton("📁 Otevřít ve Windows")
         self.btn_open_folder.clicked.connect(lambda: open_folder(self.config.output_path))
 
         header_row.addLayout(title_col, 1)
         header_row.addWidget(self.btn_refresh)
+        header_row.addWidget(self.btn_change_folder)
         header_row.addWidget(self.btn_open_folder)
         root.addLayout(header_row)
 
@@ -659,6 +667,18 @@ class LibraryPage(QWidget):
             btn.style().polish(btn)
         if render:
             self._render_entries()
+
+    def _change_output_folder(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Vybrat složku výstupů",
+            str(self.config.output_path),
+        )
+        if chosen:
+            self.config.output_dir = chosen
+            self.config.save()
+            self.output_dir_changed.emit(chosen)
+            self.refresh()
 
     def refresh(self) -> None:
         """Rescan output folder and refresh displayed items."""

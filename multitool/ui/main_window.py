@@ -475,6 +475,8 @@ class MainWindow(QMainWindow):
         self.library_page = LibraryPage(self.config)
         self.settings_page = SettingsPage(self.config)
         self.settings_page.request_update_check.connect(self.open_update_dialog)
+        self.library_page.output_dir_changed.connect(self.settings_page.sync_output_dir)
+        self.settings_page.output_dir_changed.connect(lambda _p: self.library_page.refresh())
 
         self.stack.addWidget(self.converter_page)   # 0
         self.stack.addWidget(self.downloader_page)  # 1

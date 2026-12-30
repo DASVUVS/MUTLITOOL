@@ -31,6 +31,7 @@ class SettingsPage(QWidget):
     """Application settings, FFmpeg diagnostics, and update controls."""
 
     request_update_check = Signal()
+    output_dir_changed = Signal(str)
 
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -227,10 +228,17 @@ class SettingsPage(QWidget):
         self.ffmpeg_status_lbl.style().unpolish(self.ffmpeg_status_lbl)
         self.ffmpeg_status_lbl.style().polish(self.ffmpeg_status_lbl)
 
+    def sync_output_dir(self, path: str | None = None) -> None:
+        self.output_dir_input.setText(path or self.config.output_dir)
+
     def _browse_output_dir(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Vybrat výstupní složku", self.output_dir_input.text())
         if chosen:
             self.output_dir_input.setText(chosen)
+            self.config.output_dir = chosen
+            self.config.save()
+            self.output_dir_changed.emit(chosen)
+            self.save_status_lbl.setText("✅ Výstupní složka změněna a uložena!")
 
     def _browse_ffmpeg(self) -> None:
         chosen, _ = QFileDialog.getOpenFileName(self, "Vybrat ffmpeg", "", "FFmpeg (ffmpeg.exe ffmpeg);;Vše (*.*)")
@@ -248,6 +256,8 @@ class SettingsPage(QWidget):
         self.config.auto_check_updates = self.auto_update_check.isChecked()
         self.config.github_token = self.token_input.text().strip()
         self.config.save()
+        if out_dir:
+            self.output_dir_changed.emit(out_dir)
         self._refresh_ffmpeg_status()
         self.save_status_lbl.setText("✅ Nastavení uloženo!")
 

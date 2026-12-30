@@ -249,71 +249,77 @@ def _fetch_guitartabs(url: str, timeout: int = 12) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 4. Písničky-Akordy.cz & Supermusic.cz (best-effort Czech providers)
+# 4. Akordy Kytary.cz (Czech & International — verified 100%, syllable-exact)
 # ---------------------------------------------------------------------------
-def _search_pisnicky_akordy(query: str, timeout: int = 6) -> list[OnlineSongResult]:
-    url = f"https://www.pisnicky-akordy.cz/hledat?q={quote_plus(query)}"
-    r = requests.get(url, headers=DEFAULT_HEADERS, timeout=timeout)
-    if r.status_code != 200 or "cloudflare" in r.text.lower():
-        return []
-    soup = BeautifulSoup(r.text, "html.parser")
-    hits: list[OnlineSongResult] = []
-    seen: set[str] = set()
-    for a in soup.find_all("a", href=True):
-        href = str(a["href"])
-        if href.startswith("/") and href.count("/") == 2 and not any(k in href for k in ("hledat", "akordy", "kontakt", "o-webu")):
-            full = urljoin("https://www.pisnicky-akordy.cz", href)
-            if full in seen:
-                continue
-            title = a.get_text(" ", strip=True)
-            if not title or len(title) < 2:
-                continue
-            seen.add(full)
-            parts = [p for p in href.strip("/").split("/") if p]
-            hits.append(
-                OnlineSongResult(
-                    title=title,
-                    artist=_slug_to_label(parts[0]) if len(parts) == 2 else "",
-                    source="pisnicky-akordy.cz",
-                    url=full,
-                )
-            )
-            if len(hits) >= 8:
-                break
-    return hits
-
-
-def _search_supermusic(query: str, timeout: int = 5) -> list[OnlineSongResult]:
-    url = f"https://supermusic.cz/hladaj.php?q={quote_plus(query)}"
+def _search_akordy_kytary(query: str, timeout: int = 9) -> list[OnlineSongResult]:
+    url = f"https://akordy.kytary.cz/songs?query={quote_plus(query)}"
     r = requests.get(url, headers=DEFAULT_HEADERS, timeout=timeout)
     if r.status_code != 200:
         return []
+
     soup = BeautifulSoup(r.text, "html.parser")
     hits: list[OnlineSongResult] = []
     seen: set[str] = set()
     for a in soup.find_all("a", href=True):
-        href = str(a["href"])
-        if "skupina.php" in href and "idpiesne=" in href:
-            full = urljoin("https://supermusic.cz/", href)
-            if full in seen:
-                continue
-            seen.add(full)
-            txt = a.get_text(" ", strip=True)
-            if " - " in txt:
-                artist, title = txt.split(" - ", 1)
-            else:
-                artist, title = "", txt
-            hits.append(
-                OnlineSongResult(
-                    title=title.strip(),
-                    artist=artist.strip(),
-                    source="supermusic.cz",
-                    url=full,
-                )
+        href = str(a["href"]).strip()
+        if not href.startswith("/song/"):
+            continue
+        clean_href = href.split("#", 1)[0]
+        full_url = urljoin("https://akordy.kytary.cz", clean_href)
+        if full_url in seen:
+            continue
+        raw_parts = [p.strip() for p in a.get_text(" | ", strip=True).split(" | ") if p.strip()]
+        # Strip decorative music note icon or version badges like "(v2)"
+        parts = [p for p in raw_parts if p != "♫" and not re.match(r"^\(v\d+\)$", p, flags=re.IGNORECASE)]
+        if not parts:
+            continue
+        title = parts[0]
+        artist = parts[1] if len(parts) >= 2 else ""
+        seen.add(full_url)
+        hits.append(
+            OnlineSongResult(
+                title=title,
+                artist=artist,
+                source="akordy.kytary.cz",
+                url=full_url,
             )
-            if len(hits) >= 8:
-                break
+        )
+        if len(hits) >= 12:
+            break
     return hits
+
+
+def _extract_akordy_kytary_sheet(soup: BeautifulSoup) -> str:
+    """Extract syllable-exact ChordPro text from akordy.kytary.cz smartchordsheet DOM."""
+    sheet = soup.find(id="snippet--sheetContent") or soup.find(class_="smartchordsheet")
+    if not sheet:
+        raise RuntimeError("Na stránce Akordy Kytary.cz nebyl nalezen text s akordy.")
+
+    for ch in sheet.find_all("span", class_="scs-chord"):
+        txt = ch.get_text("", strip=True)
+        ch.replace_with(f"[{txt}]" if txt else "")
+    for br in sheet.find_all("br"):
+        br.replace_with("\n")
+
+    sections = sheet.find_all("div", class_="scs-section")
+    if sections:
+        out_sections: list[str] = []
+        for sec in sections:
+            sec_lines = []
+            for div in sec.find_all("div", recursive=False):
+                line = div.get_text("").replace("\xa0", " ").strip("\r\n")
+                sec_lines.append(line)
+            if sec_lines:
+                out_sections.append("\n".join(sec_lines))
+        return "\n\n".join(out_sections)
+    return sheet.get_text("").replace("\xa0", " ")
+
+
+def _fetch_akordy_kytary(url: str, timeout: int = 12) -> str:
+    r = requests.get(url, headers=DEFAULT_HEADERS, timeout=timeout)
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
+    return _extract_akordy_kytary_sheet(soup)
 
 
 def _fetch_generic_song_page(url: str, timeout: int = 12) -> str:
@@ -349,11 +355,13 @@ def _score_result(res: OnlineSongResult, query: str) -> float:
     if res.votes > 0:
         score += min(15.0, (res.votes ** 0.35) * 2.0)
 
-    # Slight preference for Ultimate Guitar & Velký zpěvník (cleanest chord markup)
-    if res.source == "ultimate-guitar.com":
+    # Prefer providers with cleanest syllable-exact chord markup
+    if res.source == "akordy.kytary.cz":
+        score += 9.0
+    elif res.source == "ultimate-guitar.com":
         score += 8.0
     elif res.source == "velkyzpevnik.cz":
-        score += 6.0
+        score += 7.0
     elif res.source == "guitartabs.cc":
         score += 4.0
 
@@ -361,17 +369,16 @@ def _score_result(res: OnlineSongResult, query: str) -> float:
 
 
 def search_songs_online(query: str) -> list[OnlineSongResult]:
-    """Search Czech and international chord websites in parallel and rank best matches first."""
+    """Search verified Czech and international chord websites in parallel and rank best matches first."""
     clean_q = query.strip()
     if not clean_q:
         return []
 
     providers = [
-        _search_ultimate_guitar,
+        _search_akordy_kytary,
         _search_velkyzpevnik,
+        _search_ultimate_guitar,
         _search_guitartabs,
-        _search_pisnicky_akordy,
-        _search_supermusic,
     ]
 
     all_hits: list[OnlineSongResult] = []
@@ -394,7 +401,9 @@ def search_songs_online(query: str) -> list[OnlineSongResult]:
 
 def download_song_chordpro(result: OnlineSongResult) -> tuple[str, str]:
     """Download a song page, parse chords into unified ChordPro, and return (chordpro_text, key)."""
-    if result.source == "ultimate-guitar.com":
+    if result.source == "akordy.kytary.cz":
+        raw = _fetch_akordy_kytary(result.url)
+    elif result.source == "ultimate-guitar.com":
         raw = _fetch_ultimate_guitar(result.url)
     elif result.source == "velkyzpevnik.cz":
         raw = _fetch_velkyzpevnik(result.url)

@@ -582,7 +582,7 @@ class SongBookPage(QWidget):
 
         info_row = QHBoxLayout()
         self.online_status = QLabel(
-            "Prohledává ověřené weby: Ultimate Guitar, Velký zpěvník, GuitarTabs.cc (+ Písničky-Akordy & Supermusic)."
+            "Prohledává ověřené weby: Akordy Kytary.cz, Velký zpěvník, Ultimate Guitar a GuitarTabs.cc."
         )
         self.online_status.setObjectName("MutedLabel")
         self.online_status.setWordWrap(True)
@@ -1230,10 +1230,20 @@ class SongBookPage(QWidget):
         btn_open = QPushButton("🔗 Otevřít")
         btn_open.clicked.connect(lambda _c=False, u=hit.url: webbrowser.open(u))
 
+        yt_query = f"{hit.artist} {hit.title}".strip()
+        btn_yt = QPushButton("▶️ YouTube")
+        btn_yt.setToolTip("Vyhledat a pustit písničku na YouTube")
+        btn_yt.clicked.connect(
+            lambda _c=False, q=yt_query: webbrowser.open(
+                f"https://www.youtube.com/results?search_query={quote_plus(q)}"
+            )
+        )
+
         row.addLayout(info_col, 1)
         row.addWidget(btn_dl)
         row.addWidget(btn_copy)
         row.addWidget(btn_open)
+        row.addWidget(btn_yt)
         return card
 
     def _download_online_song(self, hit: OnlineSongResult, btn: QPushButton, copy_only: bool) -> None:

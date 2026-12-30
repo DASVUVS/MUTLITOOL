@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QMarginsF, QSizeF
@@ -16,6 +17,33 @@ from multitool.core.songbook_chords import (
     transpose_chord,
 )
 from multitool.core.songbook_db import SongRecord
+
+# Czech single-letter prepositions and conjunctions that must never be orphaned at line end
+_CZECH_SINGLE_LETTER_RE = re.compile(r"(^|[\s(\[\"„‚\u00a0])([aAiIkKoOsSuUvVzZ]) (?=\S)")
+
+
+def format_czech_typography_html(text: str) -> str:
+    """Escape text for HTML while preserving word-boundary wrapping and Czech typography.
+
+    - Leading spaces and multi-space runs use &nbsp; so chord alignment stays intact.
+    - Normal single spaces stay breakable so words are NEVER split mid-word.
+    - Czech single-letter prepositions/conjunctions (a, i, k, o, s, u, v, z) are bound
+      to the following word with &nbsp; so lines never end with a single hanging letter.
+    """
+    escaped = html.escape(text)
+    # Preserve leading indentation
+    m_lead = re.match(r"^( +)", escaped)
+    lead = "&nbsp;" * len(m_lead.group(1)) if m_lead else ""
+    body = escaped[len(m_lead.group(1)) :] if m_lead else escaped
+
+    # Bind Czech single-letter prepositions/conjunctions to the next word (including chains like "a v lese")
+    body = _CZECH_SINGLE_LETTER_RE.sub("\\1\\2\u00a0", body)
+    body = _CZECH_SINGLE_LETTER_RE.sub("\\1\\2\u00a0", body)
+    body = body.replace("\u00a0", "&nbsp;")
+
+    # Preserve runs of 2+ consecutive spaces (keeps column spacing without turning whole line into 1 unbreakable token)
+    body = re.sub(r" {2,}", lambda m: " " + "&nbsp;" * (len(m.group(0)) - 1), body)
+    return lead + body
 
 
 def _render_stanzas(
@@ -103,19 +131,20 @@ def _render_stanzas(
         chord_str = "".join(chord_line_chars).rstrip()
 
         if has_chords and chord_str:
-            esc_chords = html.escape(chord_str).replace(" ", "&nbsp;")
+            esc_chords = format_czech_typography_html(chord_str)
             cur_blocks.append(
                 f"<div style='color: #0369A1; font-weight: 700; font-size: {chord_pt:.1f}pt; "
-                "line-height: 1.08; margin-top: 2px; "
+                "line-height: 1.08; margin-top: 2px; white-space: pre-wrap; "
                 'font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;\'>'
                 f"{esc_chords}</div>"
             )
             cur_weight += 1
 
         if lyric_str.strip() or not has_chords:
-            esc_lyric = html.escape(lyric_str).replace(" ", "&nbsp;")
+            esc_lyric = format_czech_typography_html(lyric_str)
             cur_blocks.append(
                 f"<div style='color: #0F172A; font-size: {font_pt:.1f}pt; line-height: 1.18; "
+                "white-space: pre-wrap; "
                 'font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;\'>'
                 f"{esc_lyric}</div>"
             )
