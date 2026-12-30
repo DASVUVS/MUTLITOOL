@@ -57,6 +57,23 @@ def _slug_to_label(slug: str) -> str:
     return " ".join(part.capitalize() for part in slug.strip("/").replace("-", " ").replace("_", " ").split())
 
 
+def _extract_song_element_text(el) -> str:
+    """Extract song text from <pre> or <div> while preserving exact horizontal chord alignment.
+
+    Using BeautifulSoup's get_text("\\n") inserts newlines around inline chord <span>/<a> tags,
+    which destroys column alignment on Velký zpěvník and GuitarTabs. Instead we convert <br>
+    to newlines, convert inline <sup>Chord</sup> tags (used on some Czech songbooks) to [Chord],
+    and join remaining nodes with an empty separator.
+    """
+    for br in el.find_all("br"):
+        br.replace_with("\n")
+    for sup in el.find_all("sup"):
+        txt = sup.get_text("", strip=True)
+        if txt and not (txt.startswith("[") and txt.endswith("]")):
+            sup.replace_with(f"[{txt}]")
+    return el.get_text("").replace("\xa0", " ")
+
+
 # ---------------------------------------------------------------------------
 # 1. Ultimate Guitar (International + Czech — verified 100%)
 # ---------------------------------------------------------------------------
@@ -178,7 +195,7 @@ def _fetch_velkyzpevnik(url: str, timeout: int = 12) -> str:
     pre = soup.find("pre", class_="format") or soup.find("pre")
     if not pre:
         raise RuntimeError("Na stránce Velký zpěvník nebyl nalezen text s akordy.")
-    return pre.get_text("\n")
+    return _extract_song_element_text(pre)
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +245,7 @@ def _fetch_guitartabs(url: str, timeout: int = 12) -> str:
         raise RuntimeError("Na stránce GuitarTabs.cc nebyl nalezen text s akordy.")
     # Pick the largest <pre> block (first short <pre> is just the song header)
     best_pre = max(pres, key=lambda p: len(p.get_text()))
-    return best_pre.get_text("\n")
+    return _extract_song_element_text(best_pre)
 
 
 # ---------------------------------------------------------------------------
@@ -306,7 +323,7 @@ def _fetch_generic_song_page(url: str, timeout: int = 12) -> str:
     for sel in ("pre#songtext", "pre.format", "div#songtext", "div.songtext", "pre"):
         el = soup.select_one(sel)
         if el and len(el.get_text(strip=True)) > 40:
-            return el.get_text("\n")
+            return _extract_song_element_text(el)
     raise RuntimeError("Na stránce nebyl nalezen text s akordy.")
 
 

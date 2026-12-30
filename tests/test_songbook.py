@@ -232,6 +232,7 @@ def test_songbook_print_pdf_and_sidebar_icons(tmp_path: Path) -> None:
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import fitz
     from PySide6.QtWidgets import QApplication
 
     from multitool.core.songbook_pdf import build_song_print_html, export_song_to_pdf
@@ -248,22 +249,69 @@ def test_songbook_print_pdf_and_sidebar_icons(tmp_path: Path) -> None:
         transpose_offset=2,
     )
 
-    html_doc = build_song_print_html(song, notation="cz")
+    html_doc = build_song_print_html(song, notation="cz", columns=1)
     assert "Pohoda" in html_doc
     assert "Kabát" in html_doc
-    assert "AKORDY V PÍSNIČCE" in html_doc
-    assert "data:image/png;base64," in html_doc
+    assert "Akordy:" in html_doc
     assert "▸ Refrén" in html_doc
 
     pdf_out = export_song_to_pdf(song, tmp_path / "Kabát - Pohoda.pdf", notation="cz")
     assert pdf_out.is_file()
-    header = pdf_out.read_bytes()[:5]
-    assert header == b"%PDF-"
-    assert pdf_out.stat().st_size > 2000
+    assert pdf_out.read_bytes()[:5] == b"%PDF-"
+    with fitz.open(pdf_out) as doc:
+        assert len(doc) == 1  # Guaranteed 1 single A4 page
+
+    # Long 8-verse song must ALSO fit cleanly onto 1 single A4 page (via 2-column auto-fit)
+    verses = []
+    for v in range(1, 9):
+        verses.append(
+            f"[Sloka {v}]\n"
+            f"[C]První řádek sloky číslo {v} s [G]akordy nahoře\n"
+            f"[Ami]Druhý řádek sloky číslo {v} [F]zpíváme dál\n"
+            f"[C]Třetí řádek dlouhé písničky [G]do tábora\n"
+            f"[F]Čtvrtý řádek končí vždycky [G]v pohodě [C]dál"
+        )
+    long_song = db.add_song("Dlouhá táborová", "Test Band", "\n\n".join(verses), key="C")
+    long_pdf = export_song_to_pdf(long_song, tmp_path / "long.pdf", notation="cz")
+    assert long_pdf.is_file()
+    with fitz.open(long_pdf) as doc:
+        assert len(doc) == 1  # Strictly 1 single A4 page!
 
     # Verify all 8 custom sidebar icons load cleanly
     for key in ("converter", "downloader", "gif", "songbook", "library", "settings", "output", "update"):
         ico = load_menu_icon(key)
         assert ico is not None and not ico.isNull(), f"Missing or invalid sidebar icon: {key}"
+
+
+def test_scraper_preserves_inline_chord_alignment() -> None:
+    from bs4 import BeautifulSoup
+    from multitool.core.songbook_scraper import _extract_song_element_text
+
+    # Exact Velký zpěvník <pre class="format"> structure with inline <span> chord tags
+    sample_html = (
+        '<pre class="format">'
+        '  <span class="chord">F</span>\n'
+        'ON: Všichni už jsou v gala, tak jak dlouho jsi spala,\n'
+        '                     <span class="chord">C7</span>     <span class="chord">F</span>\n'
+        '    ty vůbec neznáš přesný čas.\n'
+        '</pre>'
+    )
+    soup = BeautifulSoup(sample_html, "html.parser")
+    raw = _extract_song_element_text(soup.find("pre"))
+    chordpro = auto_convert_to_chordpro(raw)
+
+    # C7 and F must be merged inline onto the lyric line, NOT dumped on separate lines at column 0!
+    lines = [ln for ln in chordpro.splitlines() if ln.strip()]
+    assert len(lines) == 2
+    assert "[F]" in lines[0] and "Všichni už jsou" in lines[0]
+    assert "[C7]" in lines[1] and "[F]" in lines[1] and "ty vůbec neznáš" in lines[1]
+    assert lines[1].index("[C7]") > 10  # Positioned over "přesný", not column 0
+
+    # Also verify inline <sup>Chord</sup> tags (used on some Czech songbooks) convert cleanly
+    sup_html = "<div>Tady je <sup>Ami</sup>text a <sup>G</sup>konec<br>Další <sup>C</sup>řádek</div>"
+    sup_soup = BeautifulSoup(sup_html, "html.parser")
+    sup_raw = _extract_song_element_text(sup_soup.find("div"))
+    assert "[Ami]text" in sup_raw and "[G]konec" in sup_raw and "\nDalší [C]řádek" in sup_raw
+
 
 

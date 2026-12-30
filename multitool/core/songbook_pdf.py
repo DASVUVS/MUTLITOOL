@@ -1,15 +1,14 @@
-"""Print-ready A4 PDF generator for SongBook songs (Title + Chord Diagrams + Chords & Lyrics)."""
+"""Single-page A4 songbook PDF generator (auto 1/2-column layout + auto-fit scaling)."""
 
 from __future__ import annotations
 
-import base64
 import html
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QIODevice, QMarginsF
-from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument
+from PySide6.QtCore import QMarginsF, QSizeF
+from PySide6.QtGui import QPageLayout, QPageSize, QPainter, QPdfWriter, QTextDocument
 
-from multitool.core.chord_diagrams import extract_unique_chords, render_chord_diagram_pixmap
+from multitool.core.chord_diagrams import extract_unique_chords
 from multitool.core.songbook_chords import (
     CHORDPRO_BRACKET_RE,
     _detect_source_is_czech,
@@ -19,36 +18,37 @@ from multitool.core.songbook_chords import (
 from multitool.core.songbook_db import SongRecord
 
 
-def _pixmap_to_base64_png(chord_name: str, notation: str) -> str:
-    """Render a high-DPI light-mode chord diagram and encode it as base64 PNG."""
-    pix = render_chord_diagram_pixmap(
-        chord_name,
-        notation=notation,
-        width=180,
-        height=212,
-        light_mode=True,
-    )
-    buf = QBuffer()
-    buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    pix.save(buf, "PNG")
-    raw = bytes(buf.data())
-    buf.close()
-    return base64.b64encode(raw).decode("ascii")
-
-
-def _build_print_lyrics_html(
+def _render_stanzas(
     chordpro_text: str,
-    transpose_offset: int = 0,
-    notation: str = "cz",
-) -> str:
-    """Render ChordPro lyrics + chords into crisp print-friendly dark-on-white HTML."""
+    transpose_offset: int,
+    notation: str,
+    font_pt: float,
+) -> list[tuple[int, str]]:
+    """Split ChordPro song into stanza HTML blocks with estimated visual line weights."""
     src_cz = _detect_source_is_czech(chordpro_text)
-    blocks: list[str] = []
+    chord_pt = max(5.5, font_pt - 0.5)
+    sec_pt = font_pt + 0.3
+
+    stanzas: list[tuple[int, str]] = []
+    cur_blocks: list[str] = []
+    cur_weight = 0
+
+    def _flush() -> None:
+        nonlocal cur_blocks, cur_weight
+        if cur_blocks:
+            stanza_html = (
+                "<div style='margin-bottom: 7px;'>"
+                + "\n".join(cur_blocks)
+                + "</div>"
+            )
+            stanzas.append((cur_weight + 1, stanza_html))
+            cur_blocks = []
+            cur_weight = 0
 
     for raw_line in chordpro_text.splitlines():
         stripped = raw_line.strip()
         if not stripped:
-            blocks.append("<div style='height: 10px;'>&nbsp;</div>")
+            _flush()
             continue
 
         # Section header only when entire line is a single [Section] marker
@@ -59,11 +59,14 @@ def _build_print_lyrics_html(
             and "]" not in stripped[1:-1]
             and is_section_marker(stripped[1:-1])
         ):
+            _flush()
             sec = html.escape(stripped[1:-1].strip())
-            blocks.append(
-                "<div style='margin-top: 12px; margin-bottom: 3px; font-weight: 700; "
-                f"color: #B45309; font-size: 11pt; font-family: \"Segoe UI\", Arial, sans-serif;'>▸ {sec}</div>"
+            cur_blocks.append(
+                f"<div style='margin-top: 2px; margin-bottom: 2px; font-weight: 700; "
+                f"color: #B45309; font-size: {sec_pt:.1f}pt; "
+                f"font-family: \"Segoe UI\", Arial, sans-serif;'>▸ {sec}</div>"
             )
+            cur_weight += 1
             continue
 
         chord_line_chars: list[str] = []
@@ -101,29 +104,57 @@ def _build_print_lyrics_html(
 
         if has_chords and chord_str:
             esc_chords = html.escape(chord_str).replace(" ", "&nbsp;")
-            blocks.append(
-                "<div style='color: #0369A1; font-weight: 700; font-size: 10pt; "
-                "line-height: 1.15; margin-top: 4px; "
+            cur_blocks.append(
+                f"<div style='color: #0369A1; font-weight: 700; font-size: {chord_pt:.1f}pt; "
+                "line-height: 1.08; margin-top: 2px; "
                 'font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;\'>'
                 f"{esc_chords}</div>"
             )
+            cur_weight += 1
 
         if lyric_str.strip() or not has_chords:
             esc_lyric = html.escape(lyric_str).replace(" ", "&nbsp;")
-            blocks.append(
-                "<div style='color: #0F172A; font-size: 10.5pt; line-height: 1.3; "
+            cur_blocks.append(
+                f"<div style='color: #0F172A; font-size: {font_pt:.1f}pt; line-height: 1.18; "
                 'font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;\'>'
                 f"{esc_lyric}</div>"
             )
+            cur_weight += 1
 
-    return "\n".join(blocks)
+    _flush()
+    return stanzas
+
+
+def _split_stanzas_two_columns(stanzas: list[tuple[int, str]]) -> tuple[str, str]:
+    """Balance stanzas into left and right columns without splitting any stanza in half."""
+    if len(stanzas) <= 1:
+        return (stanzas[0][1] if stanzas else "", "")
+
+    total = sum(w for w, _ in stanzas)
+    target = total / 2.0
+    acc = 0
+    best_idx = 1
+    best_diff = float("inf")
+
+    for i in range(1, len(stanzas)):
+        acc += stanzas[i - 1][0]
+        diff = abs(acc - target)
+        if diff < best_diff:
+            best_diff = diff
+            best_idx = i
+
+    left_html = "\n".join(h for _, h in stanzas[:best_idx])
+    right_html = "\n".join(h for _, h in stanzas[best_idx:])
+    return left_html, right_html
 
 
 def build_song_print_html(
     song: SongRecord,
     notation: str = "cz",
+    columns: int = 1,
+    font_pt: float = 10.0,
 ) -> str:
-    """Build complete light-mode A4 HTML document with Title, Chord Diagrams, and Lyrics."""
+    """Build compact, print-ready A4 songbook HTML (1-column or 2-column left-to-right)."""
     offset = song.transpose_offset
     title_html = html.escape(song.title)
     artist_html = html.escape(song.artist) if song.artist else ""
@@ -135,50 +166,53 @@ def build_song_print_html(
         tr_key = transpose_chord(song.key, offset, notation)
         if offset != 0:
             sign = f"+{offset}" if offset > 0 else str(offset)
-            meta_parts.append(f"Tónina: <b>{html.escape(tr_key)}</b> (pův. {html.escape(song.key)}, posun {sign})")
+            meta_parts.append(f"Tónina: <b>{html.escape(tr_key)}</b> (pův. {html.escape(song.key)}, {sign})")
         else:
             meta_parts.append(f"Tónina: <b>{html.escape(tr_key)}</b>")
 
     meta_line = " &nbsp;•&nbsp; ".join(meta_parts)
 
-    # Unique chords diagram grid (7 per row fits A4 cleanly)
+    # Compact written chord list right below the title (saves vertical space for 1-page A4!)
     unique_chords = extract_unique_chords(song.content, offset, notation)
-    chords_section = ""
+    chords_bar = ""
     if unique_chords:
-        rows_html: list[str] = []
-        per_row = 7
-        for i in range(0, len(unique_chords), per_row):
-            chunk = unique_chords[i : i + per_row]
-            cells = []
-            for ch in chunk:
-                b64 = _pixmap_to_base64_png(ch, notation)
-                cells.append(
-                    "<td style='padding: 3px 4px; text-align: center;'>"
-                    f"<img src='data:image/png;base64,{b64}' width='82' height='96' />"
-                    "</td>"
-                )
-            rows_html.append(f"<tr>{''.join(cells)}</tr>")
-        chords_section = (
-            "<div style='margin-top: 8px; margin-bottom: 12px; padding-bottom: 8px; "
-            "border-bottom: 1px solid #CBD5E1;'>"
-            "<div style='font-size: 9pt; font-weight: 700; color: #475569; margin-bottom: 4px; "
-            "font-family: \"Segoe UI\", Arial, sans-serif;'>AKORDY V PÍSNIČCE</div>"
-            f"<table cellspacing='0' cellpadding='0' style='border-collapse: collapse;'>{''.join(rows_html)}</table>"
+        chord_pills = " &nbsp;·&nbsp; ".join(
+            f"<span style='color: #0369A1; font-weight: 700;'>{html.escape(ch)}</span>"
+            for ch in unique_chords
+        )
+        chords_bar = (
+            "<div style='margin-top: 4px; margin-bottom: 8px; padding: 4px 8px; "
+            "background-color: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 4px; "
+            "font-size: 9pt; font-family: \"Segoe UI\", Arial, sans-serif;'>"
+            f"<span style='color: #475569; font-weight: 700;'>Akordy:</span> &nbsp;{chord_pills}"
             "</div>"
         )
 
-    lyrics_html = _build_print_lyrics_html(song.content, offset, notation)
+    stanzas = _render_stanzas(song.content, offset, notation, font_pt=font_pt)
+
+    if columns == 2 and len(stanzas) > 1:
+        left_html, right_html = _split_stanzas_two_columns(stanzas)
+        body_html = (
+            "<table width='100%' cellspacing='0' cellpadding='0' style='border-collapse: collapse;'>"
+            "<tr>"
+            f"<td width='50%' valign='top' style='padding-right: 10px; border-right: 1px solid #CBD5E1;'>{left_html}</td>"
+            f"<td width='50%' valign='top' style='padding-left: 12px;'>{right_html}</td>"
+            "</tr>"
+            "</table>"
+        )
+    else:
+        body_html = "\n".join(h for _, h in stanzas)
 
     return (
         "<!DOCTYPE html><html><head><meta charset='utf-8'></head>"
         "<body style='color: #0F172A; background: #FFFFFF; margin: 0; padding: 0; "
         "font-family: \"Segoe UI\", Arial, sans-serif;'>"
-        "<div style='border-bottom: 2px solid #0F172A; padding-bottom: 8px; margin-bottom: 10px;'>"
-        f"<div style='font-size: 18pt; font-weight: 700; color: #0F172A;'>{title_html}</div>"
-        + (f"<div style='font-size: 10.5pt; color: #334155; margin-top: 3px;'>{meta_line}</div>" if meta_line else "")
+        "<div style='border-bottom: 1.5px solid #0F172A; padding-bottom: 5px; margin-bottom: 6px;'>"
+        f"<div style='font-size: 14.5pt; font-weight: 700; color: #0F172A;'>{title_html}</div>"
+        + (f"<div style='font-size: 9pt; color: #334155; margin-top: 2px;'>{meta_line}</div>" if meta_line else "")
         + "</div>"
-        + chords_section
-        + f"<div style='margin-top: 6px;'>{lyrics_html}</div>"
+        + chords_bar
+        + f"<div>{body_html}</div>"
         + "</body></html>"
     )
 
@@ -188,19 +222,64 @@ def export_song_to_pdf(
     output_pdf_path: str | Path,
     notation: str = "cz",
 ) -> Path:
-    """Render a SongRecord into a clean, print-ready A4 PDF using Qt's built-in QPdfWriter."""
+    """Render a SongRecord guaranteed to fit on a SINGLE clean A4 page (auto 1/2-column + auto-fit)."""
     out_path = Path(output_pdf_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     writer = QPdfWriter(str(out_path))
     writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-    writer.setPageMargins(QMarginsF(14, 14, 14, 14), QPageLayout.Unit.Millimeter)
+    writer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
     writer.setResolution(150)
     writer.setTitle(song.title)
     if song.artist:
         writer.setCreator(f"MultiTool Zpěvník — {song.artist}")
 
-    doc = QTextDocument()
-    doc.setHtml(build_song_print_html(song, notation=notation))
-    doc.print_(writer)
+    # Measure layout in points (72 DPI) so font pt sizes map 1:1 to physical A4 dimensions
+    page_rect_pt = writer.pageLayout().paintRectPoints()
+    avail_w = float(page_rect_pt.width())
+    avail_h = float(page_rect_pt.height())
+
+    # Try candidate layouts from most readable to most compact until it fits on 1 page:
+    # 1) 1-column at 10.5pt / 9.5pt (great for short songs)
+    # 2) 2-column left-to-right from 9.5pt down to 6.0pt (classic Czech songbook layout!)
+    candidates: list[tuple[int, float]] = [
+        (1, 10.5),
+        (1, 9.5),
+        (2, 9.5),
+        (2, 9.0),
+        (2, 8.5),
+        (2, 8.0),
+        (2, 7.5),
+        (2, 7.0),
+        (2, 6.5),
+        (2, 6.0),
+    ]
+
+    chosen_doc: QTextDocument | None = None
+    for cols, fpt in candidates:
+        doc = QTextDocument()
+        doc.setDocumentMargin(0)
+        doc.setTextWidth(avail_w)
+        doc.setHtml(build_song_print_html(song, notation=notation, columns=cols, font_pt=fpt))
+        if doc.size().height() <= avail_h:
+            chosen_doc = doc
+            break
+        chosen_doc = doc  # keep most compact as fallback
+
+    assert chosen_doc is not None
+    doc_h = float(chosen_doc.size().height())
+
+    # Render onto a single A4 page via QPainter (converting pt -> writer device pixels)
+    painter = QPainter(writer)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+    paint_rect_px = writer.pageLayout().paintRectPixels(writer.resolution())
+    pt_to_px = paint_rect_px.width() / avail_w
+    fit_scale = min(1.0, avail_h / doc_h) if doc_h > 0 else 1.0
+    total_scale = pt_to_px * fit_scale
+
+    painter.scale(total_scale, total_scale)
+    chosen_doc.drawContents(painter)
+    painter.end()
     return out_path
