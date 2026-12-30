@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote_plus, unquote
 
@@ -423,10 +424,16 @@ class SongBookPage(QWidget):
         self.btn_add_manual.setObjectName("PrimaryButton")
         self.btn_add_manual.clicked.connect(self._add_song_manual)
 
-        self.btn_import = QPushButton("📂 Import (.txt / .cho)")
+        self.btn_export_json = QPushButton("💾 Export (.json)")
+        self.btn_export_json.setToolTip("Exportovat celý Zpěvník (všechny písničky i složky) do jednoho JSON souboru")
+        self.btn_export_json.clicked.connect(self._export_songbook_json)
+
+        self.btn_import = QPushButton("📂 Import")
+        self.btn_import.setToolTip("Importovat písničku (.txt / .cho) nebo celý zálohovaný Zpěvník (.json)")
         self.btn_import.clicked.connect(self._import_song_file)
 
         header_row.addLayout(title_col, 1)
+        header_row.addWidget(self.btn_export_json)
         header_row.addWidget(self.btn_import)
         header_row.addWidget(self.btn_add_manual)
         root.addLayout(header_row)
@@ -1121,16 +1128,52 @@ class SongBookPage(QWidget):
             self.refresh_library()
             self.open_song(saved)
 
+    def _export_songbook_json(self) -> None:
+        songs = self.db.list_songs()
+        if not songs:
+            QMessageBox.information(self, "Prázdný Zpěvník", "Ve Zpěvníku zatím nejsou žádné písničky k exportu.")
+            return
+        stamp = datetime.now().strftime("%Y-%m-%d")
+        default_file = self.config.output_path / f"zpevnik_{stamp}.json"
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportovat celý Zpěvník (.json)",
+            str(default_file),
+            "JSON soubor (*.json)",
+        )
+        if not target:
+            return
+        try:
+            out_path = self.db.export_to_json(target)
+        except Exception as exc:
+            QMessageBox.critical(self, "Chyba exportu", f"Nepodařilo se exportovat Zpěvník:\n{exc}")
+            return
+        QMessageBox.information(
+            self,
+            "Export dokončen",
+            f"Celý Zpěvník ({len(songs)} písniček včetně složek) byl uložen do:\n{out_path}",
+        )
+
     def _import_song_file(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Importovat písničku (.txt / .cho)",
+            "Importovat písničku (.txt / .cho) nebo Zpěvník (.json)",
             "",
-            "Zpěvník (*.txt *.cho *.chopro *.crd);;Všechny soubory (*.*)",
+            "Zpěvník (*.json *.txt *.cho *.chopro *.crd);;JSON záloha (*.json);;Textové soubory (*.txt *.cho *.chopro *.crd);;Všechny soubory (*.*)",
         )
         if not file_path:
             return
         try:
+            if Path(file_path).suffix.lower() == ".json":
+                added, skipped = self.db.import_from_json(file_path)
+                self.refresh_library()
+                QMessageBox.information(
+                    self,
+                    "Import Zpěvníku dokončen",
+                    f"Naimportováno písniček: {added}"
+                    + (f"\nPřeskočeno (už existují): {skipped}" if skipped else ""),
+                )
+                return
             saved = self.db.import_text_file(file_path)
             if self._active_folder_id is not None and saved.id is not None:
                 self.db.add_song_to_folder(saved.id, self._active_folder_id)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -336,3 +337,100 @@ class SongBookDB:
             key=key,
             source=f"Import ({p.suffix.lstrip('.').lower() or 'txt'})",
         )
+
+    def export_to_json(self, output_path: str | Path) -> Path:
+        """Export the entire SongBook (all songs + custom folders + assignments) to a UTF-8 JSON file."""
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+
+        folders = self.list_folders()
+        folder_name_by_id = {f.id: f.name for f in folders}
+        sf_map = self.get_all_song_folder_map()
+        songs = self.list_songs()
+
+        payload = {
+            "format": "multitool-songbook",
+            "schema_version": 1,
+            "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "folders": [f.name for f in folders],
+            "songs": [
+                {
+                    "title": s.title,
+                    "artist": s.artist,
+                    "key": s.key,
+                    "source": s.source,
+                    "source_url": s.source_url,
+                    "content": s.content,
+                    "transpose_offset": s.transpose_offset,
+                    "created_at": s.created_at,
+                    "folders": [
+                        folder_name_by_id[fid]
+                        for fid in sf_map.get(s.id or -1, [])
+                        if fid in folder_name_by_id
+                    ],
+                }
+                for s in songs
+            ],
+        }
+        out.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        return out
+
+    def import_from_json(self, file_path: str | Path) -> tuple[int, int]:
+        """Import a SongBook JSON backup, restoring folders and skipping exact (title, artist) duplicates.
+
+        Returns (added_count, skipped_count).
+        """
+        data = json.loads(Path(file_path).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("songs"), list):
+            raise ValueError("Neplatný formát JSON souboru Zpěvníku.")
+
+        existing_folders = {f.name.lower(): f.id for f in self.list_folders()}
+
+        def _ensure_folder(name: str) -> int | None:
+            clean = str(name).strip()
+            if not clean:
+                return None
+            low = clean.lower()
+            if low in existing_folders:
+                return existing_folders[low]
+            created = self.create_folder(clean)
+            existing_folders[low] = created.id
+            return created.id
+
+        for fname in data.get("folders") or []:
+            _ensure_folder(str(fname))
+
+        existing_keys = {(s.title.strip().lower(), s.artist.strip().lower()) for s in self.list_songs()}
+        added = 0
+        skipped = 0
+
+        for item in data["songs"]:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            content = str(item.get("content") or "")
+            if not title or not content.strip():
+                continue
+            artist = str(item.get("artist") or "").strip()
+            pair = (title.lower(), artist.lower())
+            if pair in existing_keys:
+                skipped += 1
+                continue
+
+            saved = self.add_song(
+                title=title,
+                artist=artist,
+                content=content,
+                key=str(item.get("key") or ""),
+                source=str(item.get("source") or "Import (json)"),
+                source_url=str(item.get("source_url") or ""),
+                transpose_offset=int(item.get("transpose_offset") or 0),
+            )
+            existing_keys.add(pair)
+            if saved.id is not None:
+                fids = [fid for fn in (item.get("folders") or []) if (fid := _ensure_folder(str(fn))) is not None]
+                if fids:
+                    self.set_song_folders(saved.id, fids)
+            added += 1
+
+        return added, skipped

@@ -341,5 +341,37 @@ def test_scraper_preserves_inline_chord_alignment() -> None:
     assert "Jdu k&nbsp;vodě" in typo  # normal space before 'k' stays breakable
 
 
+def test_songbook_json_export_and_import(tmp_path: Path) -> None:
+    import json
+
+    db1 = SongBookDB(tmp_path / "src.db")
+    s1 = db1.add_song("Pohoda", "Kabát", "[C]Všechno je v pohodě", key="C", transpose_offset=2)
+    s2 = db1.add_song("Country bál", "Fešáci", "[F]Všichni už jsou v gala", key="F")
+    f_tab = db1.create_folder("Táborák")
+    f_rock = db1.create_folder("Rock")
+    db1.set_song_folders(s1.id, [f_tab.id, f_rock.id])
+    db1.add_song_to_folder(s2.id, f_tab.id)
+
+    json_file = db1.export_to_json(tmp_path / "zpevnik.json")
+    assert json_file.is_file()
+    data = json.loads(json_file.read_text(encoding="utf-8"))
+    assert data["format"] == "multitool-songbook"
+    assert set(data["folders"]) == {"Táborák", "Rock"}
+    assert len(data["songs"]) == 2
+
+    # Import into a brand-new empty DB and verify lossless restore
+    db2 = SongBookDB(tmp_path / "dst.db")
+    added, skipped = db2.import_from_json(json_file)
+    assert added == 2 and skipped == 0
+    assert len(db2.list_songs()) == 2
+    folders_map = {f.name: f.song_count for f in db2.list_folders()}
+    assert folders_map == {"Táborák": 2, "Rock": 1}
+
+    # Re-importing the same JSON skips duplicates cleanly
+    added2, skipped2 = db2.import_from_json(json_file)
+    assert added2 == 0 and skipped2 == 2
+
+
+
 
 
