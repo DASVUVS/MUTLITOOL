@@ -289,8 +289,24 @@ def _search_akordy_kytary(query: str, timeout: int = 9) -> list[OnlineSongResult
     return hits
 
 
+_KYTARY_SECTION_LABELS: dict[str, str] = {
+    "intro": "Intro",
+    "verse": "Sloka",
+    "chorus": "Refrén",
+    "pre-chorus": "Pre-Chorus",
+    "prechorus": "Pre-Chorus",
+    "bridge": "Bridge",
+    "interlude": "Mezihra",
+    "solo": "Solo",
+    "outro": "Outro",
+    "coda": "Dohra",
+    "instrumental": "Instrumental",
+    "ending": "Outro",
+}
+
+
 def _extract_akordy_kytary_sheet(soup: BeautifulSoup) -> str:
-    """Extract syllable-exact ChordPro text from akordy.kytary.cz smartchordsheet DOM."""
+    """Extract syllable-exact ChordPro text + section headers from akordy.kytary.cz DOM."""
     sheet = soup.find(id="snippet--sheetContent") or soup.find(class_="smartchordsheet")
     if not sheet:
         raise RuntimeError("Na stránce Akordy Kytary.cz nebyl nalezen text s akordy.")
@@ -304,8 +320,20 @@ def _extract_akordy_kytary_sheet(soup: BeautifulSoup) -> str:
     sections = sheet.find_all("div", class_="scs-section")
     if sections:
         out_sections: list[str] = []
+        verse_num = 0
         for sec in sections:
             sec_lines = []
+            sec_type = str(sec.get("data-type") or "").strip().lower()
+            custom_lbl = str(sec.get("data-label") or sec.get("data-title") or "").strip()
+            if custom_lbl:
+                sec_lines.append(f"[{custom_lbl}]")
+            elif sec_type:
+                mapped = _KYTARY_SECTION_LABELS.get(sec_type, sec_type.capitalize())
+                if sec_type == "verse":
+                    verse_num += 1
+                    mapped = f"{mapped} {verse_num}"
+                sec_lines.append(f"[{mapped}]")
+
             for div in sec.find_all("div", recursive=False):
                 line = div.get_text("").replace("\xa0", " ").strip("\r\n")
                 sec_lines.append(line)

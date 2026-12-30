@@ -318,12 +318,17 @@ def test_scraper_preserves_inline_chord_alignment() -> None:
 
     kytary_html = (
         '<div id="snippet--sheetContent">'
-        '<div class="scs-section">'
+        '<div class="scs-section" data-type="verse">'
         '<div><span class="scs-chord"><span class="scs-chord-label"><span class="scs-chk">G#</span><span class="scs-chv">m</span></span></span>Jenom se '
         '<span class="scs-chord"><span class="scs-chord-label"><span class="scs-chk">C#</span><span class="scs-chv">m</span></span></span>ptej<br/></div>'
+        '</div>'
+        '<div class="scs-section" data-type="chorus">'
+        '<div><span class="scs-chord"><span class="scs-chord-label"><span class="scs-chk">E</span></span></span>Refrén text<br/></div>'
         '</div></div>'
     )
     kytary_cp = _extract_akordy_kytary_sheet(BeautifulSoup(kytary_html, "html.parser"))
+    assert "[Sloka 1]" in kytary_cp
+    assert "[Refrén]" in kytary_cp
     assert "[G#m]Jenom se [C#m]ptej" in kytary_cp
 
     # Verify Czech typography binds single-letter prepositions/conjunctions and keeps word spaces breakable
