@@ -103,6 +103,8 @@ class DownloadRequest:
     custom_ffmpeg_path: str = ""
     filename_override: str = ""
     allow_playlist: bool = False
+    start_time: float | None = None
+    end_time: float | None = None
 
 
 def detect_platform(url: str) -> str:
@@ -309,10 +311,12 @@ def _transcode_audio_single_pass(
     bitrate: str,
     ffmpeg_path: str,
     cover_path: Path | None = None,
+    start_time: float | None = None,
+    end_time: float | None = None,
     progress_cb: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Path:
-    """Convert a downloaded raw audio file into a 100% standard target audio file in one FFmpeg pass."""
+    """Convert (and optionally trim) a downloaded raw audio file into a standard target audio file."""
     if not src.is_file():
         raise FileNotFoundError(f"Stažený dočasný soubor nebyl nalezen: {src}")
 
@@ -321,7 +325,16 @@ def _transcode_audio_single_pass(
 
     has_cover = bool(cover_path and cover_path.is_file() and target_fmt in ("mp3", "m4a"))
 
-    cmd: list[str] = [ffmpeg_path, "-y", "-hide_banner", "-i", str(src)]
+    cmd: list[str] = [ffmpeg_path, "-y", "-hide_banner"]
+    # Apply trim strictly to the audio input (index 0) so cover art (index 1) is never trimmed
+    if start_time is not None and start_time > 0:
+        cmd.extend(["-ss", f"{start_time:.3f}"])
+    if end_time is not None:
+        clip_dur = end_time - (start_time or 0.0)
+        if clip_dur > 0:
+            cmd.extend(["-t", f"{clip_dur:.3f}"])
+    cmd.extend(["-i", str(src)])
+
     if has_cover:
         cmd.extend(["-i", str(cover_path), "-map", "0:a", "-map", "1:v"])
     else:
@@ -364,12 +377,86 @@ def _transcode_audio_single_pass(
         cmd.extend(["-c:a", "libmp3lame", "-b:a", f"{bitrate}k", "-ar", "44100", "-ac", "2"])
 
     cmd.append(str(out_path))
+
+    eff_dur = media.duration
+    if end_time is not None:
+        eff_dur = max(0.1, end_time - (start_time or 0.0))
+    elif start_time is not None and media.duration:
+        eff_dur = max(0.1, media.duration - start_time)
+
     run_ffmpeg_with_progress(
         cmd,
-        duration=media.duration,
+        duration=eff_dur,
         progress_cb=progress_cb,
         cancel_event=cancel_event,
         status_prefix=f"Převádím na {target_fmt.upper()}",
+    )
+    return out_path
+
+
+def _trim_video_single_pass(
+    src: Path,
+    out_dir: Path,
+    target_fmt: str,
+    ffmpeg_path: str,
+    start_time: float | None = None,
+    end_time: float | None = None,
+    video_only: bool = False,
+    progress_cb: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Path:
+    """Frame-accurately trim a downloaded video to [start_time, end_time] in one FFmpeg pass."""
+    if not src.is_file():
+        raise FileNotFoundError(f"Stažený dočasný soubor nebyl nalezen: {src}")
+
+    media = probe_media(src, ffmpeg_path)
+    out_path = unique_output_path(out_dir, src.stem, target_fmt)
+
+    cmd: list[str] = [ffmpeg_path, "-y", "-hide_banner"]
+    if start_time is not None and start_time > 0:
+        cmd.extend(["-ss", f"{start_time:.3f}"])
+    cmd.extend(["-i", str(src)])
+    if end_time is not None:
+        clip_dur = end_time - (start_time or 0.0)
+        if clip_dur > 0:
+            cmd.extend(["-t", f"{clip_dur:.3f}"])
+
+    if target_fmt == "webm":
+        cmd.extend(["-c:v", "libvpx", "-b:v", "2M"])
+        if video_only:
+            cmd.append("-an")
+        else:
+            cmd.extend(["-c:a", "libvorbis", "-b:a", "192k"])
+    elif target_fmt == "avi":
+        cmd.extend(["-c:v", "mpeg4", "-q:v", "4"])
+        if video_only:
+            cmd.append("-an")
+        else:
+            cmd.extend(["-c:a", "libmp3lame", "-b:a", "192k"])
+    else:
+        # mp4, mkv, mov
+        cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
+        if video_only:
+            cmd.append("-an")
+        else:
+            cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "44100"])
+        if target_fmt in ("mp4", "mov"):
+            cmd.extend(["-movflags", "+faststart"])
+
+    cmd.append(str(out_path))
+
+    eff_dur = media.duration
+    if end_time is not None:
+        eff_dur = max(0.1, end_time - (start_time or 0.0))
+    elif start_time is not None and media.duration:
+        eff_dur = max(0.1, media.duration - start_time)
+
+    run_ffmpeg_with_progress(
+        cmd,
+        duration=eff_dur,
+        progress_cb=progress_cb,
+        cancel_event=cancel_event,
+        status_prefix="Ořezávám video",
     )
     return out_path
 
@@ -383,6 +470,19 @@ def download_media(
     clean_url = request.url.strip()
     if not clean_url:
         raise ValueError("Zadejte prosím platný odkaz (URL).")
+
+    if request.start_time is not None and request.start_time < 0:
+        raise ValueError("Čas začátku nesmí být záporný.")
+    if request.end_time is not None and request.end_time <= 0:
+        raise ValueError("Čas konce musí být větší než 0.")
+    if (
+        request.start_time is not None
+        and request.end_time is not None
+        and request.end_time <= request.start_time
+    ):
+        raise ValueError("Čas konce musí být větší než čas začátku.")
+
+    has_trim = request.start_time is not None or request.end_time is not None
 
     ffmpeg_path = require_ffmpeg(request.custom_ffmpeg_path)
     out_dir = Path(request.output_dir)
@@ -479,6 +579,8 @@ def download_media(
                     bitrate=bitrate,
                     ffmpeg_path=ffmpeg_path,
                     cover_path=cover_jpg,
+                    start_time=request.start_time,
+                    end_time=request.end_time,
                     progress_cb=_conv_cb,
                     cancel_event=cancel_event,
                 )
@@ -489,8 +591,9 @@ def download_media(
         return final_files
 
     # Video / Video-only mode: download into a same-drive temp dir inside out_dir,
-    # then rename atomically into out_dir with clean (1) collision handling.
+    # then rename atomically (or trim via FFmpeg if start/end requested) into out_dir.
     hook_paths_vid: list[Path] = []
+    dl_pct_cap = 72.0 if has_trim else 90.0
 
     def _video_progress_hook(d: dict[str, Any]) -> None:
         if cancel_event and cancel_event.is_set():
@@ -499,21 +602,22 @@ def download_media(
         if status == "downloading" and progress_cb:
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             downloaded = d.get("downloaded_bytes") or 0
-            pct = (downloaded / total * 90.0) if total > 0 else 0.0
+            pct = (downloaded / total * dl_pct_cap) if total > 0 else 0.0
             speed = d.get("speed")
             eta = d.get("eta")
-            parts = [f"Stahuji… {pct / 0.9:.0f}%" if total > 0 else "Stahuji…"]
+            parts = [f"Stahuji… {(downloaded / total * 100.0):.0f}%" if total > 0 else "Stahuji…"]
             if speed:
                 parts.append(f"{format_size(speed)}/s")
             if eta is not None:
                 parts.append(f"ETA {format_duration(eta)}")
-            progress_cb(min(90.0, pct), " • ".join(parts))
+            progress_cb(min(dl_pct_cap, pct), " • ".join(parts))
         elif status == "finished":
             fn = d.get("filename")
             if fn:
                 hook_paths_vid.append(Path(fn))
             if progress_cb:
-                progress_cb(92.0, "Spojuji video a zvuk (FFmpeg)…")
+                msg = "Staženo, připravuji ořez videa (FFmpeg)…" if has_trim else "Spojuji video a zvuk (FFmpeg)…"
+                progress_cb(dl_pct_cap + 2.0, msg)
 
     def _video_pp_hook(d: dict[str, Any]) -> None:
         if cancel_event and cancel_event.is_set():
@@ -547,7 +651,7 @@ def download_media(
 
         if target_fmt in ("mp4", "mkv", "webm"):
             opts["merge_output_format"] = target_fmt
-        else:
+        elif not has_trim:
             opts["postprocessors"] = [{
                 "key": "FFmpegVideoConvertor",
                 "preferedformat": target_fmt,
@@ -567,11 +671,31 @@ def download_media(
             ]
 
         downloaded_files: list[Path] = []
-        for sf in staged_files:
-            ext = sf.suffix.lstrip(".").lower() or target_fmt
-            dest = unique_output_path(out_dir, sf.stem, ext)
-            shutil.move(str(sf), str(dest))
-            downloaded_files.append(dest)
+        total_staged = max(1, len(staged_files))
+        for idx, sf in enumerate(staged_files):
+            if has_trim:
+                def _trim_cb(pct: float, msg: str, i: int = idx) -> None:
+                    if progress_cb:
+                        overall = 74.0 + ((i + pct / 100.0) / total_staged) * 25.0
+                        progress_cb(min(99.0, overall), msg)
+
+                trimmed = _trim_video_single_pass(
+                    src=sf,
+                    out_dir=out_dir,
+                    target_fmt=target_fmt,
+                    ffmpeg_path=ffmpeg_path,
+                    start_time=request.start_time,
+                    end_time=request.end_time,
+                    video_only=(request.mode == "video_only"),
+                    progress_cb=_trim_cb,
+                    cancel_event=cancel_event,
+                )
+                downloaded_files.append(trimmed)
+            else:
+                ext = sf.suffix.lstrip(".").lower() or target_fmt
+                dest = unique_output_path(out_dir, sf.stem, ext)
+                shutil.move(str(sf), str(dest))
+                downloaded_files.append(dest)
 
     if progress_cb:
         progress_cb(100.0, "Stahování dokončeno!")

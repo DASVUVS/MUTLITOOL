@@ -294,3 +294,81 @@ def test_hybrid_hot_patch_selection_and_atomic_install(tmp_path: Path) -> None:
     r_script = updater.build_windows_exe_restart_script(Path("C:/Apps/MultiTool.exe"), 999, tmp_path)
     assert 'set "_MEIPASS="' in r_script
     assert 'explorer.exe "%TARGET%"' in r_script
+
+
+def test_downloader_audio_and_video_trimming(tmp_path: Path) -> None:
+    import subprocess
+    from PIL import Image
+    from multitool.core.downloader import (
+        DownloadRequest,
+        _transcode_audio_single_pass,
+        _trim_video_single_pass,
+        download_media,
+    )
+    from multitool.utils.ffmpeg_helper import probe_media, require_ffmpeg
+
+    # Validation rejects end_time <= start_time
+    with pytest.raises(ValueError, match="větší než čas začátku"):
+        download_media(
+            DownloadRequest(
+                url="https://youtu.be/dQw4w9WgXcQ",
+                output_dir=tmp_path,
+                start_time=15.0,
+                end_time=5.0,
+            )
+        )
+
+    ff = require_ffmpeg()
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    # 1) Create a 6-second audio file + cover image and trim 1.5s -> 4.5s (3.0s clip)
+    src_audio = tmp_path / "sample_song.wav"
+    subprocess.run(
+        [ff, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=6", str(src_audio)],
+        check=True,
+        capture_output=True,
+    )
+    cover = tmp_path / "cover.jpg"
+    Image.new("RGB", (200, 200), (40, 120, 220)).save(cover, format="JPEG")
+
+    mp3_trimmed = _transcode_audio_single_pass(
+        src=src_audio,
+        out_dir=out_dir,
+        target_fmt="mp3",
+        bitrate="192",
+        ffmpeg_path=ff,
+        cover_path=cover,
+        start_time=1.5,
+        end_time=4.5,
+    )
+    assert mp3_trimmed.is_file()
+    mp3_info = probe_media(mp3_trimmed, ff)
+    assert mp3_info.duration is not None and 2.5 <= mp3_info.duration <= 3.6
+
+    # 2) Create a 6-second video+audio MP4 and trim 1.0s -> 3.5s (2.5s clip)
+    src_vid = tmp_path / "sample_clip.mp4"
+    subprocess.run(
+        [
+            ff, "-y",
+            "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=6",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+            str(src_vid),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    vid_trimmed = _trim_video_single_pass(
+        src=src_vid,
+        out_dir=out_dir,
+        target_fmt="mp4",
+        ffmpeg_path=ff,
+        start_time=1.0,
+        end_time=3.5,
+    )
+    assert vid_trimmed.is_file()
+    vid_info = probe_media(vid_trimmed, ff)
+    assert vid_info.duration is not None and 2.0 <= vid_info.duration <= 3.1
+

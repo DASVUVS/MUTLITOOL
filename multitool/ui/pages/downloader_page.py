@@ -36,7 +36,7 @@ from multitool.core.downloader import (
     normalize_format,
 )
 from multitool.ui.widgets import Card, SimpleWorkerThread, WorkerThread
-from multitool.utils.file_utils import format_duration, open_in_file_explorer
+from multitool.utils.file_utils import format_duration, open_in_file_explorer, parse_time_to_seconds
 
 
 def _fetch_info_and_thumb(url: str, cookies_browser: str) -> tuple[RemoteMediaInfo, bytes | None]:
@@ -188,6 +188,19 @@ class DownloaderPage(QWidget):
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Ponechte prázdné pro původní název videa")
 
+        # Optional time-range trim (Start / End)
+        self.lbl_start = QLabel("Začátek (od):")
+        self.lbl_start.setObjectName("MutedLabel")
+        self.start_input = QLineEdit()
+        self.start_input.setPlaceholderText("např. 0:05 nebo 5 (volitelné)")
+        self.start_input.setClearButtonEnabled(True)
+
+        self.lbl_end = QLabel("Konec (do):")
+        self.lbl_end.setObjectName("MutedLabel")
+        self.end_input = QLineEdit()
+        self.end_input.setPlaceholderText("např. 0:15 nebo 15 (volitelné)")
+        self.end_input.setClearButtonEnabled(True)
+
         self.playlist_check = QCheckBox("Stáhnout celý playlist / více médií v příspěvku (pokud odkaz obsahuje více položek)")
         root.addWidget(opts_card)
 
@@ -264,6 +277,8 @@ class DownloaderPage(QWidget):
             (self.lbl_fmt, self.format_combo),
             (self.lbl_quality, self.quality_combo),
             (self.lbl_name, self.name_input),
+            (self.lbl_start, self.start_input),
+            (self.lbl_end, self.end_input),
         ]
         for lbl, field in pairs:
             self.opts_grid.removeWidget(lbl)
@@ -289,7 +304,11 @@ class DownloaderPage(QWidget):
             self.opts_grid.addWidget(self.quality_combo, 1, 1)
             self.opts_grid.addWidget(self.lbl_name, 1, 2)
             self.opts_grid.addWidget(self.name_input, 1, 3)
-            self.opts_grid.addWidget(self.playlist_check, 2, 0, 1, 4)
+            self.opts_grid.addWidget(self.lbl_start, 2, 0)
+            self.opts_grid.addWidget(self.start_input, 2, 1)
+            self.opts_grid.addWidget(self.lbl_end, 2, 2)
+            self.opts_grid.addWidget(self.end_input, 2, 3)
+            self.opts_grid.addWidget(self.playlist_check, 3, 0, 1, 4)
             self.opts_grid.setColumnStretch(0, 0)
             self.opts_grid.setColumnStretch(1, 1)
             self.opts_grid.setColumnStretch(2, 0)
@@ -371,6 +390,10 @@ class DownloaderPage(QWidget):
         self.duration_label.setText(" • ".join(extras))
         self.video_title_lbl.setText(info.title)
         self.uploader_lbl.setText(f"Autor: {info.uploader}" if info.uploader else "")
+        if info.duration:
+            self.end_input.setPlaceholderText(f"konec videa ({dur}) — volitelné")
+        else:
+            self.end_input.setPlaceholderText("např. 0:15 nebo 15 (volitelné)")
 
         if thumb_bytes:
             pix = QPixmap()
@@ -405,6 +428,15 @@ class DownloaderPage(QWidget):
             QMessageBox.information(self, "Chybí odkaz", "Vložte prosím odkaz ke stažení.")
             return
 
+        try:
+            start_time = parse_time_to_seconds(self.start_input.text())
+            end_time = parse_time_to_seconds(self.end_input.text())
+            if start_time is not None and end_time is not None and end_time <= start_time:
+                raise ValueError("Čas konce musí být větší než čas začátku.")
+        except ValueError as exc:
+            QMessageBox.warning(self, "Neplatný časový rozsah", str(exc))
+            return
+
         mode = str(self.mode_combo.currentData() or "video")
         fmt = normalize_format(str(self.format_combo.currentData() or ("mp3" if mode == "audio" else "mp4")))
         qual = str(self.quality_combo.currentData() or ("192" if mode == "audio" else "best"))
@@ -420,6 +452,8 @@ class DownloaderPage(QWidget):
             custom_ffmpeg_path=self.config.custom_ffmpeg_path,
             filename_override=self.name_input.text().strip(),
             allow_playlist=self.playlist_check.isChecked(),
+            start_time=start_time,
+            end_time=end_time,
         )
 
         self.btn_download.setEnabled(False)
