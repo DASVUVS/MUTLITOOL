@@ -22,8 +22,8 @@ def test_main_window_and_pages_smoke(tmp_path: Path) -> None:
     cfg = AppConfig(output_dir=str(tmp_path / "out"), auto_check_updates=False)
     win = MainWindow(config=cfg, check_updates_on_start=False)
 
-    # Switch across all 7 pages (Converter, Downloader, GIF, IG Clips, SongBook, Library, Settings)
-    for idx in range(7):
+    # Switch across all 6 pages (Converter, Downloader, GIF, Library, SongBook, Settings)
+    for idx in range(6):
         win.switch_page(idx)
         assert win.stack.currentIndex() == idx
 

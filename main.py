@@ -14,7 +14,7 @@ APP_USER_MODEL_ID = "DASVUVS.MultiTool.App.2"
 
 # Engine version baked into this MultiTool.exe binary.
 # Stamped during Windows .exe builds in GitHub Actions:
-EXE_ENGINE_VERSION = 3
+EXE_ENGINE_VERSION = 2
 EXE_BUILT_AT = ""
 
 
