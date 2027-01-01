@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import yt_dlp
 from PIL import Image
 
+from multitool.utils.crop_utils import CropRect
 from multitool.utils.ffmpeg_helper import (
     CancelledError,
     ProgressCallback,
@@ -105,6 +106,7 @@ class DownloadRequest:
     allow_playlist: bool = False
     start_time: float | None = None
     end_time: float | None = None
+    crop: CropRect | None = None
 
 
 def detect_platform(url: str) -> str:
@@ -401,11 +403,12 @@ def _trim_video_single_pass(
     ffmpeg_path: str,
     start_time: float | None = None,
     end_time: float | None = None,
+    crop: CropRect | None = None,
     video_only: bool = False,
     progress_cb: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Path:
-    """Frame-accurately trim a downloaded video to [start_time, end_time] in one FFmpeg pass."""
+    """Frame-accurately trim and/or visually crop a downloaded video in one FFmpeg pass."""
     if not src.is_file():
         raise FileNotFoundError(f"Stažený dočasný soubor nebyl nalezen: {src}")
 
@@ -420,6 +423,9 @@ def _trim_video_single_pass(
         clip_dur = end_time - (start_time or 0.0)
         if clip_dur > 0:
             cmd.extend(["-t", f"{clip_dur:.3f}"])
+
+    if crop is not None and not crop.is_full():
+        cmd.extend(["-vf", crop.to_ffmpeg_crop_filter()])
 
     if target_fmt == "webm":
         cmd.extend(["-c:v", "libvpx", "-b:v", "2M"])
@@ -456,7 +462,7 @@ def _trim_video_single_pass(
         duration=eff_dur,
         progress_cb=progress_cb,
         cancel_event=cancel_event,
-        status_prefix="Ořezávám video",
+        status_prefix="Zpracovávám / ořezávám video",
     )
     return out_path
 
@@ -483,6 +489,8 @@ def download_media(
         raise ValueError("Čas konce musí být větší než čas začátku.")
 
     has_trim = request.start_time is not None or request.end_time is not None
+    has_crop = request.crop is not None and not request.crop.is_full()
+    needs_video_process = has_trim or has_crop
 
     ffmpeg_path = require_ffmpeg(request.custom_ffmpeg_path)
     out_dir = Path(request.output_dir)
@@ -591,9 +599,9 @@ def download_media(
         return final_files
 
     # Video / Video-only mode: download into a same-drive temp dir inside out_dir,
-    # then rename atomically (or trim via FFmpeg if start/end requested) into out_dir.
+    # then rename atomically (or trim/crop via FFmpeg if requested) into out_dir.
     hook_paths_vid: list[Path] = []
-    dl_pct_cap = 72.0 if has_trim else 90.0
+    dl_pct_cap = 72.0 if needs_video_process else 90.0
 
     def _video_progress_hook(d: dict[str, Any]) -> None:
         if cancel_event and cancel_event.is_set():
@@ -616,7 +624,7 @@ def download_media(
             if fn:
                 hook_paths_vid.append(Path(fn))
             if progress_cb:
-                msg = "Staženo, připravuji ořez videa (FFmpeg)…" if has_trim else "Spojuji video a zvuk (FFmpeg)…"
+                msg = "Staženo, připravuji ořez videa (FFmpeg)…" if needs_video_process else "Spojuji video a zvuk (FFmpeg)…"
                 progress_cb(dl_pct_cap + 2.0, msg)
 
     def _video_pp_hook(d: dict[str, Any]) -> None:
@@ -651,7 +659,7 @@ def download_media(
 
         if target_fmt in ("mp4", "mkv", "webm"):
             opts["merge_output_format"] = target_fmt
-        elif not has_trim:
+        elif not needs_video_process:
             opts["postprocessors"] = [{
                 "key": "FFmpegVideoConvertor",
                 "preferedformat": target_fmt,
@@ -673,7 +681,7 @@ def download_media(
         downloaded_files: list[Path] = []
         total_staged = max(1, len(staged_files))
         for idx, sf in enumerate(staged_files):
-            if has_trim:
+            if needs_video_process:
                 def _trim_cb(pct: float, msg: str, i: int = idx) -> None:
                     if progress_cb:
                         overall = 74.0 + ((i + pct / 100.0) / total_staged) * 25.0
@@ -686,6 +694,7 @@ def download_media(
                     ffmpeg_path=ffmpeg_path,
                     start_time=request.start_time,
                     end_time=request.end_time,
+                    crop=request.crop,
                     video_only=(request.mode == "video_only"),
                     progress_cb=_trim_cb,
                     cancel_event=cancel_event,

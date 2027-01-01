@@ -35,7 +35,9 @@ from multitool.core.downloader import (
     fetch_media_info,
     normalize_format,
 )
+from multitool.ui.crop_dialog import VideoCropDialog
 from multitool.ui.widgets import Card, SimpleWorkerThread, WorkerThread
+from multitool.utils.crop_utils import CropRect
 from multitool.utils.file_utils import format_duration, open_in_file_explorer, parse_time_to_seconds
 
 
@@ -61,6 +63,8 @@ class DownloaderPage(QWidget):
         self._info_worker: SimpleWorkerThread | None = None
         self._dl_worker: WorkerThread | None = None
         self._current_info: RemoteMediaInfo | None = None
+        self._thumb_pixmap: QPixmap | None = None
+        self._crop_rect: CropRect | None = None
         self._last_output: Path | None = None
         self._is_narrow: bool | None = None
         self._resize_timer = QTimer(self)
@@ -146,9 +150,37 @@ class DownloaderPage(QWidget):
         self.uploader_lbl = QLabel("")
         self.uploader_lbl.setObjectName("MutedLabel")
 
+        self.crop_bar = QWidget()
+        self.crop_bar.setStyleSheet("background: transparent;")
+        crop_row = QHBoxLayout(self.crop_bar)
+        crop_row.setContentsMargins(0, 4, 0, 0)
+        crop_row.setSpacing(8)
+
+        self.btn_crop = QPushButton("✂️ Oříznout obraz")
+        self.btn_crop.setToolTip("Vizuálně vybrat část obrazu videa pomocí úchytů")
+        self.btn_crop.setStyleSheet("padding: 5px 12px;")
+        self.btn_crop.clicked.connect(self._open_crop_dialog)
+
+        self.crop_badge = QLabel("")
+        self.crop_badge.setObjectName("GifHintBadge")
+        self.crop_badge.setVisible(False)
+
+        self.btn_clear_crop = QPushButton("✖")
+        self.btn_clear_crop.setFixedWidth(30)
+        self.btn_clear_crop.setStyleSheet("padding: 4px 0px;")
+        self.btn_clear_crop.setToolTip("Zrušit ořez obrazu (vrátit celý obraz)")
+        self.btn_clear_crop.setVisible(False)
+        self.btn_clear_crop.clicked.connect(self._clear_crop)
+
+        crop_row.addWidget(self.btn_crop)
+        crop_row.addWidget(self.crop_badge)
+        crop_row.addWidget(self.btn_clear_crop)
+        crop_row.addStretch()
+
         meta_col.addLayout(badge_row)
         meta_col.addWidget(self.video_title_lbl)
         meta_col.addWidget(self.uploader_lbl)
+        meta_col.addWidget(self.crop_bar)
         meta_col.addStretch()
 
         prev_layout.addWidget(self.thumb_label)
@@ -330,6 +362,7 @@ class DownloaderPage(QWidget):
         mode = str(self.mode_combo.currentData() or "video")
         self.format_combo.clear()
         self.quality_combo.clear()
+        self.crop_bar.setVisible(mode != "audio")
 
         if mode == "audio":
             for fmt, label in AUDIO_FORMAT_CHOICES:
@@ -355,6 +388,39 @@ class DownloaderPage(QWidget):
             for val, label in VIDEO_QUALITIES:
                 self.quality_combo.addItem(label, val)
 
+    def _open_crop_dialog(self) -> None:
+        if self._thumb_pixmap is None or self._thumb_pixmap.isNull():
+            QMessageBox.information(
+                self,
+                "Nejprve načtěte náhled",
+                "Klikněte prosím na „🔍 Načíst náhled“, aby se zobrazil obraz videa pro ořez.",
+            )
+            return
+        vid_size: tuple[int, int] | None = None
+        if self._current_info and self._current_info.available_heights and self._thumb_pixmap.height() > 0:
+            max_h = max(self._current_info.available_heights)
+            aspect = self._thumb_pixmap.width() / float(self._thumb_pixmap.height())
+            vid_size = (int(round(max_h * aspect)), max_h)
+
+        dlg = VideoCropDialog(self._thumb_pixmap, initial_crop=self._crop_rect, video_size=vid_size, parent=self)
+        if dlg.exec() == VideoCropDialog.DialogCode.Accepted:
+            self._crop_rect = dlg.get_crop()
+            self._refresh_crop_ui()
+
+    def _clear_crop(self) -> None:
+        self._crop_rect = None
+        self._refresh_crop_ui()
+
+    def _refresh_crop_ui(self) -> None:
+        has_crop = self._crop_rect is not None and not self._crop_rect.is_full()
+        self.crop_badge.setVisible(has_crop)
+        self.btn_clear_crop.setVisible(has_crop)
+        if has_crop and self._crop_rect is not None:
+            self.crop_badge.setText(f"✂️ Ořez: {self._crop_rect.summary_text()}")
+            self.btn_crop.setText("✂️ Upravit ořez")
+        else:
+            self.btn_crop.setText("✂️ Oříznout obraz")
+
     def _fetch_preview(self) -> None:
         url = self.url_input.text().strip()
         if not url:
@@ -377,6 +443,9 @@ class DownloaderPage(QWidget):
     def _on_info_loaded(self, payload: tuple[RemoteMediaInfo, bytes | None]) -> None:
         info, thumb_bytes = payload
         self._current_info = info
+        self._crop_rect = None
+        self._thumb_pixmap = None
+        self._refresh_crop_ui()
         self.btn_inspect.setEnabled(True)
         self.preview_frame.setVisible(True)
 
@@ -398,6 +467,7 @@ class DownloaderPage(QWidget):
         if thumb_bytes:
             pix = QPixmap()
             if pix.loadFromData(thumb_bytes):
+                self._thumb_pixmap = pix
                 scaled = pix.scaled(
                     self.thumb_label.size(),
                     Qt.AspectRatioMode.KeepAspectRatioByExpanding,
@@ -407,9 +477,10 @@ class DownloaderPage(QWidget):
         else:
             self.thumb_label.setText("🎬")
 
+        self.btn_crop.setEnabled(self._thumb_pixmap is not None)
         if str(self.mode_combo.currentData()) != "audio":
             self._populate_video_qualities()
-        self.status_label.setText("Náhled načten. Vyberte formát a klikněte na Stáhnout.")
+        self.status_label.setText("Náhled načten. Vyberte formát (případně ořez obrazu) a klikněte na Stáhnout.")
 
     def _on_info_failed(self, err: str) -> None:
         self.btn_inspect.setEnabled(True)
@@ -454,6 +525,7 @@ class DownloaderPage(QWidget):
             allow_playlist=self.playlist_check.isChecked(),
             start_time=start_time,
             end_time=end_time,
+            crop=(self._crop_rect if mode != "audio" else None),
         )
 
         self.btn_download.setEnabled(False)

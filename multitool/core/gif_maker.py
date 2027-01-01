@@ -13,6 +13,7 @@ import requests
 
 from multitool.core.converter import ConversionOptions, convert_file
 from multitool.core.downloader import DownloadRequest, download_media
+from multitool.utils.crop_utils import CropRect
 from multitool.utils.ffmpeg_helper import (
     CancelledError,
     ProgressCallback,
@@ -52,11 +53,15 @@ class GifSettings:
     loop: int = 0                     # 0 = infinite, -1 = play once, N = loop N times
     reverse: bool = False
     boomerang: bool = False
+    crop: CropRect | None = None
 
 
 def _build_gif_video_filter(settings: GifSettings) -> str:
     """Construct the FFmpeg video filter chain before palettegen/paletteuse."""
     filters: list[str] = []
+
+    if settings.crop is not None and not settings.crop.is_full():
+        filters.append(settings.crop.to_ffmpeg_crop_filter())
 
     if settings.speed != 1.0 and settings.speed > 0:
         pts_factor = 1.0 / settings.speed
@@ -237,6 +242,7 @@ def process_url_to_gif_or_format(
 
             dl_mode = "audio" if fmt in ("mp3", "wav", "m4a", "ogg", "flac") else "video"
             dl_target = fmt if fmt != "gif" else "mp4"
+            dl_crop = (gif_settings.crop if (gif_settings and fmt != "gif" and dl_mode == "video") else None)
 
             files = download_media(
                 DownloadRequest(
@@ -247,6 +253,7 @@ def process_url_to_gif_or_format(
                     quality="best",
                     cookies_browser=cookies_browser,
                     custom_ffmpeg_path=custom_ffmpeg_path,
+                    crop=dl_crop,
                 ),
                 progress_cb=_dl_cb,
                 cancel_event=cancel_event,
