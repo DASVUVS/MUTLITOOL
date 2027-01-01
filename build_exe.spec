@@ -15,13 +15,19 @@ hiddenimports = [
     "imageio_ffmpeg",
     "certifi",
     "bs4",
+    "cv2",
+    "faster_whisper",
+    "ctranslate2",
+    "onnxruntime",
+    "tokenizers",
+    "huggingface_hub",
     "win32com",
     "win32com.client",
     "pythoncom",
     "pywintypes",
 ]
 
-for pkg in ("imageio_ffmpeg", "yt_dlp", "certifi"):
+for pkg in ("imageio_ffmpeg", "yt_dlp", "certifi", "cv2", "faster_whisper", "ctranslate2", "onnxruntime"):
     pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_bins

@@ -34,6 +34,7 @@ from multitool.core.updater import (
 from multitool.ui.pages.converter_page import ConverterPage
 from multitool.ui.pages.downloader_page import DownloaderPage
 from multitool.ui.pages.gif_page import GifPage
+from multitool.ui.pages.ig_clips_page import IgClipsPage
 from multitool.ui.pages.library_page import LibraryPage
 from multitool.ui.pages.settings_page import SettingsPage
 from multitool.ui.pages.songbook_page import SongBookPage
@@ -219,13 +220,14 @@ TOOL_MENU_ITEMS: list[tuple[str, str, str, int]] = [
     ("converter", "🔄", "Multikonvertor", 0),
     ("downloader", "⬇️", "Stahování videí", 1),
     ("gif", "🎞️", "GIF Studio", 2),
-    ("songbook", "🎸", "Zpěvník", 3),
+    ("ig_clips", "📱", "IG Clips", 3),
+    ("songbook", "🎸", "Zpěvník", 4),
 ]
 
 # Bottom section: always pinned at the bottom above Output & Updates
 BOTTOM_MENU_ITEMS: list[tuple[str, str, str, int]] = [
-    ("library", "🗂️", "Knihovna", 4),
-    ("settings", "⚙️", "Nastavení", 5),
+    ("library", "🗂️", "Knihovna", 5),
+    ("settings", "⚙️", "Nastavení", 6),
 ]
 
 SIDEBAR_EXPANDED_WIDTH = 248
@@ -471,6 +473,7 @@ class MainWindow(QMainWindow):
         self.converter_page = ConverterPage(self.config)
         self.downloader_page = DownloaderPage(self.config)
         self.gif_page = GifPage(self.config)
+        self.ig_clips_page = IgClipsPage(self.config)
         self.songbook_page = SongBookPage(self.config)
         self.library_page = LibraryPage(self.config)
         self.settings_page = SettingsPage(self.config)
@@ -481,9 +484,10 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.converter_page)   # 0
         self.stack.addWidget(self.downloader_page)  # 1
         self.stack.addWidget(self.gif_page)         # 2
-        self.stack.addWidget(self.songbook_page)    # 3
-        self.stack.addWidget(self.library_page)     # 4
-        self.stack.addWidget(self.settings_page)    # 5
+        self.stack.addWidget(self.ig_clips_page)    # 3
+        self.stack.addWidget(self.songbook_page)    # 4
+        self.stack.addWidget(self.library_page)     # 5
+        self.stack.addWidget(self.settings_page)    # 6
 
         root.addWidget(self.sidebar)
         root.addWidget(self.stack, 1)
@@ -545,9 +549,10 @@ class MainWindow(QMainWindow):
             btn.setProperty("active", "true" if is_active else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
-        if index == 3:
+        cur = self.stack.currentWidget()
+        if cur is self.songbook_page:
             self.songbook_page.refresh_library()
-        elif index == 4:
+        elif cur is self.library_page:
             self.library_page.refresh()
 
     def _background_update_check(self) -> None:
